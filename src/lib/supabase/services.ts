@@ -1,0 +1,550 @@
+import { requireSupabase } from './client';
+import { getAccessToken } from './auth';
+import type {
+  DbAttendance,
+  DbAttendanceStatus,
+  DbBatch,
+  DbBatchEnrollment,
+  DbCoachingInquiry,
+  DbFee,
+  DbFeeCategory,
+  DbInquiryStatus,
+  DbMonthlyWeight,
+  DbPaymentMode,
+  DbResult,
+  DbStudentProfile,
+  DbUser,
+} from './types';
+import {
+  calculateMonthlyDueDate,
+  computeDbFeeDisplayStatus,
+  isValidFeeDueDay,
+  isValidISODate,
+  isValidMonthYear,
+} from '../fees';
+
+function formatDbError(error: unknown, fallback: string): string {
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = String((error as { code?: string }).code);
+    if (code === '23505') return 'A record with these details already exists.';
+    if (code === '42501') return 'You do not have permission to perform this action.';
+    if (code === '23503') return 'A referenced record could not be found.';
+  }
+  if (error && typeof error === 'object' && 'message' in error) {
+    return String((error as { message: string }).message);
+  }
+  return fallback;
+}
+
+/**
+ * Calculates display status ('paid' | 'pending' | 'overdue') strictly from
+ * each fee record's own stored due_date (YYYY-MM-DD). No global due day is used.
+ */
+export function computeFeeDisplayStatus(
+  status: DbFee['status'],
+  dueDate: string
+): 'paid' | 'pending' | 'overdue' {
+  return computeDbFeeDisplayStatus(status, dueDate);
+}
+
+export const inquiriesService = {
+  async submit(
+    payload: Omit<
+      DbCoachingInquiry,
+      'id' | 'created_at' | 'inquiry_status' | 'student_account_created' | 'admin_notes'
+    >
+  ): Promise<DbResult<true>> {
+    try {
+      const client = requireSupabase();
+      const { error } = await client.from('coaching_inquiries').insert({
+        ...payload,
+        inquiry_status: 'New',
+        student_account_created: false,
+      });
+      if (error) return { data: null, error: formatDbError(error, 'Failed to submit application.') };
+      return { data: true, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to submit application.') };
+    }
+  },
+
+  async listAll(): Promise<DbResult<DbCoachingInquiry[]>> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('coaching_inquiries')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (error) return { data: null, error: formatDbError(error, 'Failed to load inquiries.') };
+      return { data: data ?? [], error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to load inquiries.') };
+    }
+  },
+
+  async updateStatus(
+    id: string,
+    patch: { inquiry_status?: DbInquiryStatus; admin_notes?: string; student_account_created?: boolean }
+  ): Promise<DbResult<DbCoachingInquiry>> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('coaching_inquiries')
+        .update(patch)
+        .eq('id', id)
+        .select()
+        .single();
+      if (error) return { data: null, error: formatDbError(error, 'Failed to update inquiry.') };
+      return { data, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to update inquiry.') };
+    }
+  },
+};
+
+export const usersService = {
+  async list(): Promise<DbResult<DbUser[]>> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('users')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (error) return { data: null, error: formatDbError(error, 'Failed to load users.') };
+      return { data: data ?? [], error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to load users.') };
+    }
+  },
+};
+
+export interface CreateStudentServerPayload {
+  email: string;
+  password: string;
+  full_name: string;
+  age: number;
+  phone_number: string;
+  emergency_contact_name: string;
+  emergency_contact_phone: string;
+  class_type: 'personal' | 'group';
+  joined_date?: string;
+  fee_due_day: number; // 1–31 individual monthly fee deadline
+  batch_id?: string;
+  admission_fee_amount?: number;
+  admission_fee_status?: 'paid' | 'pending';
+  admission_payment_mode?: DbPaymentMode;
+  monthly_fee_amount?: number;
+}
+
+export const studentsService = {
+  /**
+   * Calls the privileged server-side Express route (/api/admin/students).
+   * The service-role key never leaves the server.
+   */
+  async createViaAdminApi(payload: CreateStudentServerPayload): Promise<DbResult<{ user_id: string }>> {
+    try {
+      const token = await getAccessToken();
+      if (!token) {
+        return { data: null, error: 'Admin sign-in session is required.' };
+      }
+      const res = await fetch('/api/admin/students', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const json = (await res.json()) as { user_id?: string; error?: string };
+      if (!res.ok || !json.user_id) {
+        return { data: null, error: json.error ?? 'Failed to provision student account.' };
+      }
+      return { data: { user_id: json.user_id }, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to reach admin server endpoint.') };
+    }
+  },
+
+  async listProfiles(): Promise<DbResult<DbStudentProfile[]>> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('student_profiles')
+        .select('*')
+        .order('joined_date', { ascending: false });
+      if (error) return { data: null, error: formatDbError(error, 'Failed to load students.') };
+      return { data: data ?? [], error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to load students.') };
+    }
+  },
+
+  async updateProfile(
+    userId: string,
+    patch: Partial<Omit<DbStudentProfile, 'user_id' | 'created_at'>>
+  ): Promise<DbResult<DbStudentProfile>> {
+    try {
+      if (patch.fee_due_day !== undefined && !isValidFeeDueDay(patch.fee_due_day)) {
+        return { data: null, error: 'Fee due day must be a whole number between 1 and 31.' };
+      }
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('student_profiles')
+        .update(patch)
+        .eq('user_id', userId)
+        .select()
+        .single();
+      if (error) return { data: null, error: formatDbError(error, 'Failed to update profile.') };
+      return { data, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to update profile.') };
+    }
+  },
+
+  async setActiveStatus(
+    userId: string,
+    isActive: boolean
+  ): Promise<DbResult<{ user_id: string; is_active: boolean }>> {
+    try {
+      const token = await getAccessToken();
+      if (!token) {
+        return { data: null, error: 'Admin sign-in session is required.' };
+      }
+      const res = await fetch(`/api/admin/students/${encodeURIComponent(userId)}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ is_active: isActive }),
+      });
+      const json = (await res.json()) as {
+        user_id?: string;
+        is_active?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !json.user_id) {
+        return { data: null, error: json.error ?? 'Failed to update student account status.' };
+      }
+      return {
+        data: { user_id: json.user_id, is_active: Boolean(json.is_active) },
+        error: null,
+      };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to reach admin server endpoint.') };
+    }
+  },
+};
+
+export const batchesService = {
+  async list(): Promise<DbResult<DbBatch[]>> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client.from('batches').select('*').order('start_time');
+      if (error) return { data: null, error: formatDbError(error, 'Failed to load batches.') };
+      return { data: data ?? [], error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to load batches.') };
+    }
+  },
+
+  async create(batch: Omit<DbBatch, 'id' | 'created_at'>): Promise<DbResult<DbBatch>> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client.from('batches').insert(batch).select().single();
+      if (error) return { data: null, error: formatDbError(error, 'Failed to create batch.') };
+      return { data, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to create batch.') };
+    }
+  },
+
+  async delete(id: string): Promise<DbResult<true>> {
+    try {
+      const client = requireSupabase();
+      const { error } = await client.from('batches').delete().eq('id', id);
+      if (error) return { data: null, error: formatDbError(error, 'Failed to delete batch.') };
+      return { data: true, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to delete batch.') };
+    }
+  },
+};
+
+export const enrollmentsService = {
+  async enroll(batchId: string, studentId: string): Promise<DbResult<DbBatchEnrollment>> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('batch_enrollments')
+        .insert({ batch_id: batchId, student_id: studentId })
+        .select()
+        .single();
+      if (error) return { data: null, error: formatDbError(error, 'Student is already enrolled.') };
+      return { data, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to enroll student.') };
+    }
+  },
+};
+
+export const attendanceService = {
+  async mark(entry: {
+    student_id: string;
+    batch_id: string;
+    date: string;
+    status: DbAttendanceStatus;
+    note?: string | null;
+  }): Promise<DbResult<DbAttendance>> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('attendance')
+        .upsert(
+          {
+            student_id: entry.student_id,
+            batch_id: entry.batch_id,
+            date: entry.date,
+            status: entry.status,
+            note: entry.note ?? null,
+          },
+          { onConflict: 'student_id,batch_id,date' }
+        )
+        .select()
+        .single();
+      if (error) return { data: null, error: formatDbError(error, 'Failed to save attendance.') };
+      return { data, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to save attendance.') };
+    }
+  },
+
+  async markBatchBulk(
+    entries: Array<{
+      student_id: string;
+      batch_id: string;
+      date: string;
+      status: DbAttendanceStatus;
+      note?: string | null;
+    }>
+  ): Promise<DbResult<DbAttendance[]>> {
+    try {
+      if (entries.length === 0) return { data: [], error: null };
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('attendance')
+        .upsert(
+          entries.map((e) => ({
+            student_id: e.student_id,
+            batch_id: e.batch_id,
+            date: e.date,
+            status: e.status,
+            note: e.note ?? null,
+          })),
+          { onConflict: 'student_id,batch_id,date' }
+        )
+        .select();
+      if (error) return { data: null, error: formatDbError(error, 'Failed to save attendance records.') };
+      return { data: data ?? [], error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to save attendance records.') };
+    }
+  },
+
+  async listByStudent(studentId: string): Promise<DbResult<DbAttendance[]>> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('attendance')
+        .select('*')
+        .eq('student_id', studentId)
+        .order('date', { ascending: false });
+      if (error) return { data: null, error: formatDbError(error, 'Failed to load attendance.') };
+      return { data: data ?? [], error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to load attendance.') };
+    }
+  },
+};
+
+export const feesService = {
+  async create(record: {
+    student_id: string;
+    fee_category: DbFeeCategory;
+    month_year: string;
+    amount: number;
+    due_date?: string; // Optional manual override; otherwise derived from student's fee_due_day
+    due_date_overridden?: boolean;
+    status: 'paid' | 'pending';
+    paid_on?: string | null;
+    payment_mode?: DbPaymentMode | null;
+  }): Promise<DbResult<DbFee>> {
+    try {
+      if (!isValidMonthYear(record.month_year)) {
+        return { data: null, error: 'Billing period must be in YYYY-MM format.' };
+      }
+
+      const client = requireSupabase();
+      let resolvedDueDate = record.due_date;
+      let overridden = Boolean(record.due_date_overridden);
+
+      if (resolvedDueDate) {
+        if (!isValidISODate(resolvedDueDate)) {
+          return { data: null, error: 'Please provide a valid calendar due date (YYYY-MM-DD).' };
+        }
+      } else {
+        const { data: profile, error: profileError } = await client
+          .from('student_profiles')
+          .select('fee_due_day')
+          .eq('user_id', record.student_id)
+          .single();
+
+        if (profileError || !profile) {
+          return { data: null, error: 'Could not find the student profile to calculate due date.' };
+        }
+        resolvedDueDate = calculateMonthlyDueDate(record.month_year, profile.fee_due_day);
+        overridden = false;
+      }
+
+      const { data, error } = await client
+        .from('fees')
+        .insert({
+          student_id: record.student_id,
+          fee_category: record.fee_category,
+          month_year: record.month_year,
+          amount: record.amount,
+          due_date: resolvedDueDate,
+          due_date_overridden: overridden,
+          status: record.status,
+          paid_on: record.paid_on ?? null,
+          payment_mode: record.payment_mode ?? null,
+        })
+        .select()
+        .single();
+      if (error) {
+        return {
+          data: null,
+          error: formatDbError(error, 'Duplicate monthly fee for this student and month.'),
+        };
+      }
+      return { data, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to create fee record.') };
+    }
+  },
+
+  async overrideDueDate(id: string, dueDate: string): Promise<DbResult<DbFee>> {
+    try {
+      if (!isValidISODate(dueDate)) {
+        return { data: null, error: 'Please provide a valid calendar due date (YYYY-MM-DD).' };
+      }
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('fees')
+        .update({ due_date: dueDate, due_date_overridden: true })
+        .eq('id', id)
+        .select()
+        .single();
+      if (error) return { data: null, error: formatDbError(error, 'Failed to update due date.') };
+      return { data, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to update due date.') };
+    }
+  },
+
+  async markPaid(id: string, paidOn: string, paymentMode: DbPaymentMode): Promise<DbResult<DbFee>> {
+    try {
+      if (!isValidISODate(paidOn)) {
+        return { data: null, error: 'Please provide a valid payment date (YYYY-MM-DD).' };
+      }
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('fees')
+        .update({ status: 'paid', paid_on: paidOn, payment_mode: paymentMode })
+        .eq('id', id)
+        .select()
+        .single();
+      if (error) return { data: null, error: formatDbError(error, 'Failed to record payment.') };
+      return { data, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to record payment.') };
+    }
+  },
+};
+
+export const weightsService = {
+  async recordMonthly(entry: {
+    student_id: string;
+    month_year: string;
+    weight_kg: number;
+    recorded_date: string;
+  }): Promise<DbResult<DbMonthlyWeight>> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('monthly_weights')
+        .insert(entry)
+        .select()
+        .single();
+      if (error) {
+        return {
+          data: null,
+          error: formatDbError(error, 'A weight record already exists for this month.'),
+        };
+      }
+      return { data, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to record monthly weight.') };
+    }
+  },
+
+  async updateMonthly(
+    id: string,
+    patch: { month_year?: string; weight_kg?: number; recorded_date?: string }
+  ): Promise<DbResult<DbMonthlyWeight>> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('monthly_weights')
+        .update(patch)
+        .eq('id', id)
+        .select()
+        .single();
+      if (error) {
+        return {
+          data: null,
+          error: formatDbError(error, 'Failed to update weight record.'),
+        };
+      }
+      return { data, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to update monthly weight.') };
+    }
+  },
+
+  async deleteMonthly(id: string): Promise<DbResult<true>> {
+    try {
+      const client = requireSupabase();
+      const { error } = await client.from('monthly_weights').delete().eq('id', id);
+      if (error) return { data: null, error: formatDbError(error, 'Failed to delete weight record.') };
+      return { data: true, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to delete monthly weight.') };
+    }
+  },
+
+  async listByStudent(studentId: string): Promise<DbResult<DbMonthlyWeight[]>> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('monthly_weights')
+        .select('*')
+        .eq('student_id', studentId)
+        .order('month_year', { ascending: true });
+      if (error) return { data: null, error: formatDbError(error, 'Failed to load weight logs.') };
+      return { data: data ?? [], error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to load weight logs.') };
+    }
+  },
+};

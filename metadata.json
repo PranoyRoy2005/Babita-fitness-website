@@ -1,0 +1,6 @@
+{
+  "name": "Babita Fitness",
+  "description": "Yoga coaching and student management platform for Babita Roy, featuring a public wellness website, admin studio dashboard, and private student portal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
