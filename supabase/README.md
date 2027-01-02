@@ -15,6 +15,7 @@
    - `supabase/migrations/20270101_individual_fee_due_dates.sql` (if not already applied)
    - `supabase/migrations/20270102_phase4_finalization.sql`
    - `supabase/migrations/20270102_phase5_security_hardening.sql`
+   - `supabase/migrations/20270102_site_media_storage.sql` (adds public `site-media` storage bucket, `site_settings`, and `website_gallery_items` tables for cloud gallery photos)
 
 ## 2. Environment Variables
 Set these variables in your hosting environment (never commit secrets):

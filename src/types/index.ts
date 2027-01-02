@@ -62,6 +62,7 @@ export interface WebsiteGalleryItem {
     | 'Events & Achievements';
   caption: string;
   image: string;
+  storagePath?: string;
   isPlaceholder?: boolean;
 }
 

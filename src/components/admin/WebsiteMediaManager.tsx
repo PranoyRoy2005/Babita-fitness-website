@@ -3,6 +3,8 @@ import { ImagePlus, Plus, Trash2, Upload, Video, X } from 'lucide-react';
 import { useData } from '../../store/DataContext';
 import { readImageFileAsDataUrl, safeImageUrl, safeVideoUrl } from '../../lib/media';
 import { STUDIO_IMAGES } from '../../lib/images';
+import { siteMediaService, type MediaFolder } from '../../lib/supabase/services';
+import { isSupabaseConfigured } from '../../lib/supabase/client';
 import type { WebsiteGalleryItem } from '../../types';
 import { Button } from '../ui/Button';
 import { Card, CardDescription, CardHeader, CardTitle } from '../ui/Card';
@@ -23,8 +25,9 @@ const GALLERY_CATEGORY_OPTIONS: Array<{
 
 interface ImagePickerProps {
   label: string;
+  folder: MediaFolder;
   value: string;
-  onChange: (nextUrl: string) => void;
+  onChange: (nextUrl: string, storagePath?: string) => void;
   previewClass?: string;
   maxWidth?: number;
   preserveAlpha?: boolean;
@@ -34,6 +37,7 @@ interface ImagePickerProps {
 
 function ImageUploadOrUrlField({
   label,
+  folder,
   value,
   onChange,
   previewClass = 'h-24 w-36',
@@ -42,6 +46,7 @@ function ImageUploadOrUrlField({
   helperText,
   fallbackUrl,
 }: ImagePickerProps) {
+  const { user } = useData();
   const { notify } = useToast();
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -54,13 +59,32 @@ function ImageUploadOrUrlField({
     if (!file) return;
     setUploading(true);
     const res = await readImageFileAsDataUrl(file, { maxWidth, preserveAlpha });
-    setUploading(false);
     if (res.error || !res.dataUrl) {
+      setUploading(false);
       notify('Image upload failed', res.error ?? 'Could not process image.', 'error');
       return;
     }
+
+    if (isSupabaseConfigured && user?.role === 'admin') {
+      const uploaded = await siteMediaService.uploadImage(folder, res.dataUrl);
+      setUploading(false);
+      if (uploaded.data) {
+        onChange(uploaded.data.url, uploaded.data.storagePath);
+        notify('Uploaded to cloud storage', 'Your image is saved and visible across all devices.');
+        return;
+      }
+      onChange(res.dataUrl);
+      notify(
+        'Saved locally (cloud unavailable)',
+        uploaded.error ?? 'Run the site media SQL migration in Supabase to enable cloud storage.',
+        'error'
+      );
+      return;
+    }
+
+    setUploading(false);
     onChange(res.dataUrl);
-    notify('Image ready', 'Your updated image is live on the website.');
+    notify('Image ready', 'Your updated image is live on this browser.');
   };
 
   return (
@@ -140,6 +164,7 @@ export function WebsiteMediaManager() {
     useState<WebsiteGalleryItem['category']>('Yoga Practice');
   const [newGalleryCaption, setNewGalleryCaption] = useState('');
   const [newGalleryImage, setNewGalleryImage] = useState('');
+  const [newGalleryStoragePath, setNewGalleryStoragePath] = useState<string | undefined>(undefined);
 
   const handleAddGallery = (e: React.FormEvent) => {
     e.preventDefault();
@@ -157,11 +182,13 @@ export function WebsiteMediaManager() {
       category: newGalleryCategory,
       caption: newGalleryCaption.trim(),
       image: safeUrl,
+      storagePath: newGalleryStoragePath,
       isPlaceholder: false,
     });
     setNewGalleryTitle('');
     setNewGalleryCaption('');
     setNewGalleryImage('');
+    setNewGalleryStoragePath(undefined);
     notify('Photo added', 'The image now appears in your public gallery.');
   };
 
@@ -196,6 +223,7 @@ export function WebsiteMediaManager() {
             <div className="pt-2">
               <ImageUploadOrUrlField
                 label="Logo image URL"
+                folder="logo"
                 value={settings.logoUrl ?? ''}
                 onChange={(url) => updateSettings({ logoUrl: url })}
                 previewClass="h-20 w-20"
@@ -218,6 +246,7 @@ export function WebsiteMediaManager() {
             </div>
             <ImageUploadOrUrlField
               label="Hero wallpaper image URL"
+              folder="hero"
               value={settings.heroImageUrl ?? ''}
               onChange={(url) => updateSettings({ heroImageUrl: url })}
               previewClass="h-28 w-48"
@@ -299,6 +328,7 @@ export function WebsiteMediaManager() {
             </div>
             <ImageUploadOrUrlField
               label="Portrait image URL"
+              folder="founder"
               value={settings.founderImageUrl ?? ''}
               onChange={(url) => updateSettings({ founderImageUrl: url })}
               previewClass="h-32 w-28"
@@ -333,6 +363,7 @@ export function WebsiteMediaManager() {
             </div>
             <ImageUploadOrUrlField
               label="Contact page image URL"
+              folder="contact"
               value={settings.contactImageUrl ?? ''}
               onChange={(url) => updateSettings({ contactImageUrl: url })}
               previewClass="h-28 w-44"
@@ -356,7 +387,8 @@ export function WebsiteMediaManager() {
             <CardTitle>Gallery Photos &amp; Descriptions</CardTitle>
             <CardDescription>
               Add authentic Babita Fitness photographs, replace any picture, or rewrite its title
-              and description anytime.
+              and description anytime. Uploaded photos sync via Supabase Storage (1 GB free quota —
+              thousands of optimized photos shared across all devices).
             </CardDescription>
           </div>
         </CardHeader>
@@ -371,8 +403,12 @@ export function WebsiteMediaManager() {
           </p>
           <ImageUploadOrUrlField
             label="Photo URL"
+            folder="gallery"
             value={newGalleryImage}
-            onChange={setNewGalleryImage}
+            onChange={(url, storagePath) => {
+              setNewGalleryImage(url);
+              setNewGalleryStoragePath(storagePath);
+            }}
             previewClass="h-24 w-36"
             maxWidth={1200}
           />
@@ -417,8 +453,14 @@ export function WebsiteMediaManager() {
               <div key={item.id} className="space-y-4 py-6">
                 <ImageUploadOrUrlField
                   label="Replace image URL"
+                  folder="gallery"
                   value={item.image}
-                  onChange={(url) => updateGalleryItem(item.id, { image: url })}
+                  onChange={(url, storagePath) =>
+                    updateGalleryItem(item.id, {
+                      image: url,
+                      storagePath: storagePath ?? undefined,
+                    })
+                  }
                   previewClass="h-24 w-36"
                   maxWidth={1200}
                 />

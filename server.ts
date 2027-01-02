@@ -3,6 +3,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import { randomUUID } from 'crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import type { Database } from './src/lib/supabase/types.ts';
@@ -142,6 +143,79 @@ const overrideDueDateSchema = z.object({
     .refine(isValidISODate, 'Due date must be a valid calendar date (YYYY-MM-DD)'),
 });
 
+const SITE_MEDIA_BUCKET = 'site-media';
+const MAX_MEDIA_BYTES = 6 * 1024 * 1024; // 6 MB binary image limit
+
+const ALLOWED_IMAGE_EXT: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+};
+
+const SAFE_STORAGE_PATH_RE =
+  /^(logo|hero|founder|contact|gallery)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp|gif)$/i;
+
+const uploadMediaSchema = z.object({
+  folder: z.enum(['logo', 'hero', 'founder', 'contact', 'gallery']),
+  dataUrl: z.string().min(32, 'Image payload is required'),
+});
+
+const deleteMediaSchema = z.object({
+  storagePath: z
+    .string()
+    .trim()
+    .refine((val) => SAFE_STORAGE_PATH_RE.test(val), 'Invalid media storage path.'),
+});
+
+function hasValidImageMagicBytes(buf: Buffer, mime: string): boolean {
+  if (buf.length < 12) return false;
+  if (mime === 'image/png') {
+    return (
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    );
+  }
+  if (mime === 'image/jpeg') {
+    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (mime === 'image/gif') {
+    return buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38;
+  }
+  if (mime === 'image/webp') {
+    return (
+      buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP'
+    );
+  }
+  return false;
+}
+
+let bucketVerified = false;
+async function ensureSiteMediaBucket(adminClient: SupabaseClient<Database>): Promise<string | null> {
+  if (bucketVerified) return null;
+  const { data: existing, error: getErr } = await adminClient.storage.getBucket(SITE_MEDIA_BUCKET);
+  if (!getErr && existing) {
+    bucketVerified = true;
+    return null;
+  }
+  const { error: createErr } = await adminClient.storage.createBucket(SITE_MEDIA_BUCKET, {
+    public: true,
+    fileSizeLimit: MAX_MEDIA_BYTES,
+    allowedMimeTypes: Object.keys(ALLOWED_IMAGE_EXT),
+  });
+  if (createErr && !/already exists/i.test(createErr.message)) {
+    return createErr.message;
+  }
+  bucketVerified = true;
+  return null;
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -151,11 +225,140 @@ async function startServer() {
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     next();
   });
+
+  // Dedicated larger body limit strictly for verified admin image uploads
+  app.post(
+    '/api/admin/media/upload',
+    requireAdmin,
+    express.json({ limit: '10mb' }),
+    async (req: AuthedAdminRequest, res: Response) => {
+      const adminClient = getSupabaseAdmin();
+      if (!adminClient) {
+        res.status(503).json({ error: 'Supabase server configuration is missing.' });
+        return;
+      }
+
+      const parsed = uploadMediaSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid image upload.' });
+        return;
+      }
+
+      const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i.exec(
+        parsed.data.dataUrl.trim()
+      );
+      if (!match) {
+        res.status(400).json({ error: 'Only PNG, JPEG, WebP, or GIF image uploads are allowed.' });
+        return;
+      }
+
+      const mime = match[1].toLowerCase();
+      const ext = ALLOWED_IMAGE_EXT[mime];
+      if (!ext) {
+        res.status(400).json({ error: 'Unsupported image format.' });
+        return;
+      }
+
+      const buffer = Buffer.from(match[2], 'base64');
+      if (buffer.length === 0 || buffer.length > MAX_MEDIA_BYTES) {
+        res.status(400).json({ error: 'Image file must be smaller than 6 MB.' });
+        return;
+      }
+
+      if (!hasValidImageMagicBytes(buffer, mime)) {
+        res.status(400).json({ error: 'Image content does not match the declared file type.' });
+        return;
+      }
+
+      try {
+        const bucketErr = await ensureSiteMediaBucket(adminClient);
+        if (bucketErr) {
+          console.error('Storage bucket setup error:', bucketErr);
+          res.status(500).json({ error: 'Could not prepare cloud storage bucket.' });
+          return;
+        }
+
+        const storagePath = `${parsed.data.folder}/${randomUUID()}.${ext}`;
+        const { error: uploadErr } = await adminClient.storage
+          .from(SITE_MEDIA_BUCKET)
+          .upload(storagePath, buffer, {
+            contentType: mime,
+            cacheControl: '31536000',
+            upsert: false,
+          });
+
+        if (uploadErr) {
+          console.error('Storage upload error:', uploadErr);
+          res.status(500).json({ error: 'Could not upload image to cloud storage.' });
+          return;
+        }
+
+        const { data: publicData } = adminClient.storage
+          .from(SITE_MEDIA_BUCKET)
+          .getPublicUrl(storagePath);
+
+        res.status(201).json({
+          url: publicData.publicUrl,
+          storagePath,
+          bytes: buffer.length,
+        });
+      } catch (err) {
+        console.error('Media upload error:', err);
+        res.status(500).json({ error: 'Unexpected error while uploading image.' });
+      }
+    }
+  );
+
   app.use(express.json({ limit: '1mb' }));
+
+  app.delete('/api/admin/media', requireAdmin, async (req: AuthedAdminRequest, res: Response) => {
+    const adminClient = getSupabaseAdmin();
+    if (!adminClient) {
+      res.status(503).json({ error: 'Supabase server configuration is missing.' });
+      return;
+    }
+
+    const parsed = deleteMediaSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid storage path.' });
+      return;
+    }
+
+    try {
+      const { error } = await adminClient.storage
+        .from(SITE_MEDIA_BUCKET)
+        .remove([parsed.data.storagePath]);
+      if (error) {
+        console.error('Storage delete error:', error);
+        res.status(500).json({ error: 'Could not remove image from cloud storage.' });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (err) {
+      console.error('Media delete error:', err);
+      res.status(500).json({ error: 'Unexpected error while removing image.' });
+    }
+  });
 
   // Public health check without exposing secrets or DB internals
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  // Public runtime browser configuration (strictly anon/publishable key only; never service-role key)
+  app.get('/api/config', (_req, res) => {
+    const supabaseUrl =
+      process.env.VITE_SUPABASE_URL?.trim() || process.env.SUPABASE_URL?.trim() || '';
+    const candidateAnonKey =
+      process.env.VITE_SUPABASE_ANON_KEY?.trim() || process.env.SUPABASE_ANON_KEY?.trim() || '';
+    const supabaseAnonKey =
+      candidateAnonKey && candidateAnonKey !== SUPABASE_SERVICE_ROLE_KEY ? candidateAnonKey : '';
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      supabaseUrl,
+      supabaseAnonKey,
+    });
   });
 
   // Admin-only status endpoint confirming server-side configuration without leaking keys

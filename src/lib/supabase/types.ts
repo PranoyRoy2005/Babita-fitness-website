@@ -105,6 +105,31 @@ export type DbCoachingInquiry = {
   updated_at?: string;
 };
 
+export type DbGalleryCategory =
+  | 'Yoga Practice'
+  | 'Group Sessions'
+  | 'Personal Sessions'
+  | 'Wellness Activities'
+  | 'Events & Achievements';
+
+export type DbSiteSettings = {
+  id: string;
+  settings: Record<string, unknown>;
+  updated_at?: string;
+};
+
+export type DbWebsiteGalleryItem = {
+  id: string;
+  title: string;
+  category: DbGalleryCategory;
+  caption: string;
+  image_url: string;
+  storage_path: string | null;
+  sort_order: number;
+  created_at: string;
+  updated_at?: string;
+};
+
 export interface DbResult<T> {
   data: T | null;
   error: string | null;
@@ -176,6 +201,25 @@ export type Database = {
           admin_notes?: string | null;
         };
         Update: Partial<Omit<DbCoachingInquiry, 'id' | 'created_at'>>;
+        Relationships: [];
+      };
+      site_settings: {
+        Row: DbSiteSettings;
+        Insert: { id?: string; settings: Record<string, unknown>; updated_at?: string };
+        Update: { settings?: Record<string, unknown>; updated_at?: string };
+        Relationships: [];
+      };
+      website_gallery_items: {
+        Row: DbWebsiteGalleryItem;
+        Insert: Omit<DbWebsiteGalleryItem, 'id' | 'created_at' | 'updated_at' | 'sort_order' | 'storage_path' | 'caption'> & {
+          id?: string;
+          caption?: string;
+          storage_path?: string | null;
+          sort_order?: number;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: Partial<Omit<DbWebsiteGalleryItem, 'id' | 'created_at'>>;
         Relationships: [];
       };
     };

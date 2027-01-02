@@ -9,12 +9,14 @@ import type {
   DbCoachingInquiry,
   DbFee,
   DbFeeCategory,
+  DbGalleryCategory,
   DbInquiryStatus,
   DbMonthlyWeight,
   DbPaymentMode,
   DbResult,
   DbStudentProfile,
   DbUser,
+  DbWebsiteGalleryItem,
 } from './types';
 import {
   calculateMonthlyDueDate,
@@ -731,3 +733,189 @@ export const weightsService = {
     }
   },
 };
+
+export type MediaFolder = 'logo' | 'hero' | 'founder' | 'contact' | 'gallery';
+
+export const siteMediaService = {
+  async uploadImage(
+    folder: MediaFolder,
+    dataUrl: string
+  ): Promise<DbResult<{ url: string; storagePath: string; bytes: number }>> {
+    try {
+      const token = await getAccessToken();
+      if (!token) {
+        return { data: null, error: 'Admin sign-in session is required to upload images.' };
+      }
+      const res = await fetch('/api/admin/media/upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ folder, dataUrl }),
+      });
+      const json = await parseJsonSafe<{
+        url?: string;
+        storagePath?: string;
+        bytes?: number;
+        error?: string;
+      }>(res);
+      if (!res.ok || !json?.url || !json?.storagePath) {
+        return {
+          data: null,
+          error: toFriendlyHttpError(
+            res.status,
+            json?.error,
+            'Could not upload image to cloud storage.'
+          ),
+        };
+      }
+      return {
+        data: {
+          url: json.url,
+          storagePath: json.storagePath,
+          bytes: Number(json.bytes ?? 0),
+        },
+        error: null,
+      };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to reach media upload endpoint.') };
+    }
+  },
+
+  async deleteStorageFile(storagePath: string): Promise<DbResult<true>> {
+    try {
+      const token = await getAccessToken();
+      if (!token) return { data: null, error: 'Admin sign-in session is required.' };
+      const res = await fetch('/api/admin/media', {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ storagePath }),
+      });
+      const json = await parseJsonSafe<{ deleted?: boolean; error?: string }>(res);
+      if (!res.ok) {
+        return {
+          data: null,
+          error: toFriendlyHttpError(
+            res.status,
+            json?.error,
+            'Could not remove image from cloud storage.'
+          ),
+        };
+      }
+      return { data: true, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to reach media endpoint.') };
+    }
+  },
+
+  async getSettings(): Promise<DbResult<Record<string, unknown> | null>> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('site_settings')
+        .select('settings')
+        .eq('id', 'default')
+        .maybeSingle();
+      if (error) return { data: null, error: formatDbError(error, 'Failed to load site settings.') };
+      return { data: data?.settings ?? null, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to load site settings.') };
+    }
+  },
+
+  async saveSettings(settings: Record<string, unknown>): Promise<DbResult<true>> {
+    try {
+      const client = requireSupabase();
+      const { error } = await client
+        .from('site_settings')
+        .upsert({ id: 'default', settings }, { onConflict: 'id' });
+      if (error) return { data: null, error: formatDbError(error, 'Failed to save site settings.') };
+      return { data: true, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to save site settings.') };
+    }
+  },
+
+  async listGallery(): Promise<DbResult<DbWebsiteGalleryItem[]>> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('website_gallery_items')
+        .select('*')
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: false });
+      if (error) return { data: null, error: formatDbError(error, 'Failed to load gallery.') };
+      return { data: data ?? [], error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to load gallery.') };
+    }
+  },
+
+  async createGalleryItem(item: {
+    title: string;
+    category: DbGalleryCategory;
+    caption: string;
+    image_url: string;
+    storage_path?: string | null;
+  }): Promise<DbResult<DbWebsiteGalleryItem>> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('website_gallery_items')
+        .insert({
+          title: item.title,
+          category: item.category,
+          caption: item.caption,
+          image_url: item.image_url,
+          storage_path: item.storage_path ?? null,
+        })
+        .select()
+        .single();
+      if (error) return { data: null, error: formatDbError(error, 'Failed to save gallery photo.') };
+      return { data, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to save gallery photo.') };
+    }
+  },
+
+  async updateGalleryItem(
+    id: string,
+    patch: Partial<{
+      title: string;
+      category: DbGalleryCategory;
+      caption: string;
+      image_url: string;
+      storage_path: string | null;
+    }>
+  ): Promise<DbResult<DbWebsiteGalleryItem>> {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('website_gallery_items')
+        .update(patch)
+        .eq('id', id)
+        .select()
+        .single();
+      if (error) return { data: null, error: formatDbError(error, 'Failed to update gallery photo.') };
+      return { data, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to update gallery photo.') };
+    }
+  },
+
+  async deleteGalleryItem(id: string): Promise<DbResult<true>> {
+    try {
+      const client = requireSupabase();
+      const { error } = await client.from('website_gallery_items').delete().eq('id', id);
+      if (error) return { data: null, error: formatDbError(error, 'Failed to delete gallery photo.') };
+      return { data: true, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to delete gallery photo.') };
+    }
+  },
+};
+

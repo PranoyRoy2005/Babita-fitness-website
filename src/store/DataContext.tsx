@@ -10,7 +10,11 @@ import {
   isValidMonthYear,
 } from '../lib/fees';
 import { normalizeAttendanceStatus } from '../lib/attendance';
-import { isSupabaseConfigured, supabase } from '../lib/supabase/client';
+import {
+  ensureSupabaseInitialized,
+  isSupabaseConfigured,
+  supabase,
+} from '../lib/supabase/client';
 import {
   getCurrentSupabaseSession,
   requestPasswordReset,
@@ -24,6 +28,7 @@ import {
   enrollmentsService,
   feesService,
   inquiriesService,
+  siteMediaService,
   studentsService,
   usersService,
   weightsService,
@@ -285,17 +290,25 @@ const DataContext = createContext<DataContextValue | null>(null);
 export function DataProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<PersistedState>(() => loadState());
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [authLoading, setAuthLoading] = useState<boolean>(isSupabaseConfigured);
+  const [supabaseReady, setSupabaseReady] = useState<boolean>(isSupabaseConfigured);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
   const [passwordRecovery, setPasswordRecovery] = useState<boolean>(false);
   const [dataLoading, setDataLoading] = useState<boolean>(false);
   const [hasLoadedData, setHasLoadedData] = useState<boolean>(!isSupabaseConfigured);
   const [dataError, setDataError] = useState<string | null>(null);
   const founderNameRef = useRef<string>(state.settings.founderName);
+  const settingsRef = useRef<StudioSettings>(state.settings);
+  const galleryItemsRef = useRef<WebsiteGalleryItem[]>(state.galleryItems);
   const hydrationSeqRef = useRef<number>(0);
 
   useEffect(() => {
     founderNameRef.current = state.settings.founderName;
-  }, [state.settings.founderName]);
+    settingsRef.current = state.settings;
+  }, [state.settings]);
+
+  useEffect(() => {
+    galleryItemsRef.current = state.galleryItems;
+  }, [state.galleryItems]);
 
   // Persist only editable website CMS content locally; never cache operational PII in localStorage.
   useEffect(() => {
@@ -313,17 +326,66 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     }
   }, [state.settings, state.achievements, state.testimonials, state.programs, state.galleryItems]);
 
+  // Load public website settings and gallery photos from Supabase so all visitors share cloud media.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const ready = await ensureSupabaseInitialized();
+      if (cancelled || !ready) return;
+      setSupabaseReady(true);
+
+      const [settingsRes, galleryRes] = await Promise.all([
+        siteMediaService.getSettings(),
+        siteMediaService.listGallery(),
+      ]);
+      if (cancelled) return;
+      setState((prev) => {
+        const nextSettings =
+          settingsRes.data && typeof settingsRes.data === 'object'
+            ? { ...INITIAL_SETTINGS, ...prev.settings, ...(settingsRes.data as Partial<StudioSettings>) }
+            : prev.settings;
+        const nextGallery =
+          !galleryRes.error && galleryRes.data
+            ? galleryRes.data.map((row) => ({
+                id: row.id,
+                title: row.title,
+                category: row.category,
+                caption: row.caption,
+                image: row.image_url,
+                storagePath: row.storage_path ?? undefined,
+                isPlaceholder: false,
+              }))
+            : prev.galleryItems;
+        return {
+          ...prev,
+          settings: nextSettings,
+          galleryItems: nextGallery,
+        };
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Auth sessions are managed strictly by Supabase Auth; never persist user role objects in sessionStorage.
 
   // Restore active Supabase session on mount and subscribe to auth state changes.
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) {
-      setAuthLoading(false);
-      return;
-    }
-
     let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
+
     (async () => {
+      const ready = await ensureSupabaseInitialized();
+      if (cancelled) return;
+      setSupabaseReady(ready);
+
+      if (!ready || !supabase) {
+        setHasLoadedData(true);
+        setAuthLoading(false);
+        return;
+      }
+
       const { data } = await getCurrentSupabaseSession();
       if (cancelled) return;
       if (data) {
@@ -338,24 +400,25 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         setUser(null);
       }
       setAuthLoading(false);
-    })();
 
-    const { data: listener } = supabase.auth.onAuthStateChange((event) => {
-      if (event === 'PASSWORD_RECOVERY') {
-        setPasswordRecovery(true);
-      } else if (event === 'SIGNED_OUT') {
-        hydrationSeqRef.current += 1;
-        setPasswordRecovery(false);
-        setUser(null);
-        setDataError(null);
-        setHasLoadedData(false);
-        setState((prev) => ({ ...prev, ...emptyOperationalState() }));
-      }
-    });
+      const { data: listener } = supabase.auth.onAuthStateChange((event) => {
+        if (event === 'PASSWORD_RECOVERY') {
+          setPasswordRecovery(true);
+        } else if (event === 'SIGNED_OUT') {
+          hydrationSeqRef.current += 1;
+          setPasswordRecovery(false);
+          setUser(null);
+          setDataError(null);
+          setHasLoadedData(false);
+          setState((prev) => ({ ...prev, ...emptyOperationalState() }));
+        }
+      });
+      unsubscribe = () => listener.subscription.unsubscribe();
+    })();
 
     return () => {
       cancelled = true;
-      listener.subscription.unsubscribe();
+      unsubscribe?.();
     };
   }, []);
 
@@ -672,9 +735,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (!isSupabaseConfigured || authLoading) return;
+    if (!supabaseReady || authLoading) return;
     void hydrateFromSupabase(user);
-  }, [authLoading, user?.id, user?.role, hydrateFromSupabase]);
+  }, [supabaseReady, authLoading, user?.id, user?.role, hydrateFromSupabase]);
 
   const refreshData = useCallback(async () => {
     await hydrateFromSupabase(user);
@@ -687,10 +750,13 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   const loginAsync = useCallback(
     async (email: string, password: string) => {
-      if (!isSupabaseConfigured) {
+      const ready = await ensureSupabaseInitialized();
+      setSupabaseReady(ready);
+      if (!ready) {
         return {
           ok: false,
-          error: 'Authentication service is not configured. Contact the studio administrator.',
+          error:
+            'Authentication service is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your hosting environment settings.',
         };
       }
       const res = await signInWithSupabase(email, password);
@@ -715,6 +781,15 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   );
 
   const requestPasswordResetAsync = useCallback(async (email: string) => {
+    const ready = await ensureSupabaseInitialized();
+    setSupabaseReady(ready);
+    if (!ready) {
+      return {
+        ok: false,
+        error:
+          'Authentication service is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your hosting environment settings.',
+      };
+    }
     const res = await requestPasswordReset(email);
     if (res.error) return { ok: false, error: res.error };
     return {
@@ -724,12 +799,15 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const completePasswordResetAsync = useCallback(async (newPassword: string) => {
+    const ready = await ensureSupabaseInitialized();
+    setSupabaseReady(ready);
+    if (!ready) {
+      return { ok: false, error: 'Authentication service is not configured.' };
+    }
     const res = await updatePasswordWithSupabase(newPassword);
     if (res.error) return { ok: false, error: res.error };
     setPasswordRecovery(false);
-    if (isSupabaseConfigured) {
-      await signOutFromSupabase();
-    }
+    await signOutFromSupabase();
     setUser(null);
     setDataError(null);
     setState((prev) => ({ ...prev, ...emptyOperationalState() }));
@@ -748,12 +826,17 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const updateSettings = useCallback((patch: Partial<StudioSettings>) => {
-    setState((prev) => ({
-      ...prev,
-      settings: { ...prev.settings, ...patch },
-    }));
-  }, []);
+  const updateSettings = useCallback(
+    (patch: Partial<StudioSettings>) => {
+      const nextSettings = { ...settingsRef.current, ...patch };
+      settingsRef.current = nextSettings;
+      setState((prev) => ({ ...prev, settings: { ...prev.settings, ...patch } }));
+      if (isSupabaseConfigured && user?.role === 'admin') {
+        void siteMediaService.saveSettings(nextSettings as unknown as Record<string, unknown>);
+      }
+    },
+    [user?.role]
+  );
 
   const updateProgram = useCallback((id: string, patch: Partial<YogaProgram>) => {
     setState((prev) => ({
@@ -800,24 +883,111 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     }));
   }, []);
 
-  const addGalleryItem = useCallback((item: Omit<WebsiteGalleryItem, 'id'>) => {
-    const next: WebsiteGalleryItem = { ...item, id: createId('gal') };
-    setState((prev) => ({ ...prev, galleryItems: [next, ...prev.galleryItems] }));
-  }, []);
+  const isUuid = (val: string) =>
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 
-  const updateGalleryItem = useCallback((id: string, patch: Partial<WebsiteGalleryItem>) => {
-    setState((prev) => ({
-      ...prev,
-      galleryItems: prev.galleryItems.map((g) => (g.id === id ? { ...g, ...patch } : g)),
-    }));
-  }, []);
+  const addGalleryItem = useCallback(
+    (item: Omit<WebsiteGalleryItem, 'id'>) => {
+      const tempId = createId('gal');
+      const next: WebsiteGalleryItem = { ...item, id: tempId };
+      setState((prev) => ({ ...prev, galleryItems: [next, ...prev.galleryItems] }));
 
-  const deleteGalleryItem = useCallback((id: string) => {
-    setState((prev) => ({
-      ...prev,
-      galleryItems: prev.galleryItems.filter((g) => g.id !== id),
-    }));
-  }, []);
+      if (isSupabaseConfigured && user?.role === 'admin') {
+        void (async () => {
+          const res = await siteMediaService.createGalleryItem({
+            title: item.title,
+            category: item.category,
+            caption: item.caption,
+            image_url: item.image,
+            storage_path: item.storagePath ?? null,
+          });
+          if (res.data) {
+            const saved = res.data;
+            setState((prev) => ({
+              ...prev,
+              galleryItems: prev.galleryItems.map((g) =>
+                g.id === tempId
+                  ? {
+                      id: saved.id,
+                      title: saved.title,
+                      category: saved.category,
+                      caption: saved.caption,
+                      image: saved.image_url,
+                      storagePath: saved.storage_path ?? undefined,
+                      isPlaceholder: false,
+                    }
+                  : g
+              ),
+            }));
+          }
+        })();
+      }
+    },
+    [user?.role]
+  );
+
+  const updateGalleryItem = useCallback(
+    (id: string, patch: Partial<WebsiteGalleryItem>) => {
+      const current = galleryItemsRef.current.find((g) => g.id === id);
+      const previousStoragePath =
+        patch.storagePath !== undefined &&
+        current?.storagePath &&
+        current.storagePath !== patch.storagePath
+          ? current.storagePath
+          : undefined;
+
+      setState((prev) => ({
+        ...prev,
+        galleryItems: prev.galleryItems.map((g) => (g.id === id ? { ...g, ...patch } : g)),
+      }));
+
+      if (isSupabaseConfigured && user?.role === 'admin') {
+        if (isUuid(id)) {
+          const dbPatch: {
+            title?: string;
+            category?: WebsiteGalleryItem['category'];
+            caption?: string;
+            image_url?: string;
+            storage_path?: string | null;
+          } = {};
+          if (patch.title !== undefined) dbPatch.title = patch.title;
+          if (patch.category !== undefined) dbPatch.category = patch.category;
+          if (patch.caption !== undefined) dbPatch.caption = patch.caption;
+          if (patch.image !== undefined) dbPatch.image_url = patch.image;
+          if (patch.storagePath !== undefined) dbPatch.storage_path = patch.storagePath || null;
+          if (Object.keys(dbPatch).length > 0) {
+            void siteMediaService.updateGalleryItem(id, dbPatch);
+          }
+        }
+        if (previousStoragePath) {
+          void siteMediaService.deleteStorageFile(previousStoragePath);
+        }
+      }
+    },
+    [user?.role]
+  );
+
+  const deleteGalleryItem = useCallback(
+    (id: string) => {
+      const target = galleryItemsRef.current.find((g) => g.id === id);
+      const storagePathToDelete = target?.storagePath;
+
+      setState((prev) => ({
+        ...prev,
+        galleryItems: prev.galleryItems.filter((g) => g.id !== id),
+      }));
+
+      if (isSupabaseConfigured && user?.role === 'admin') {
+        if (isUuid(id)) {
+          void siteMediaService.deleteGalleryItem(id);
+        }
+        if (storagePathToDelete) {
+          void siteMediaService.deleteStorageFile(storagePathToDelete);
+        }
+      }
+    },
+    [user?.role]
+  );
 
   const createStudent = useCallback(
     (input: CreateStudentInput) => {
@@ -1420,7 +1590,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       dataLoading,
       hasLoadedData,
       dataError,
-      isLiveAuth: isSupabaseConfigured,
+      isLiveAuth: supabaseReady,
       passwordRecovery,
       currentStudent,
       refreshData,
@@ -1468,6 +1638,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       dataLoading,
       hasLoadedData,
       dataError,
+      supabaseReady,
       passwordRecovery,
       currentStudent,
       refreshData,
