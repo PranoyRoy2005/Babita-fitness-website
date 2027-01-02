@@ -119,6 +119,7 @@ export function HomePage() {
             muted
             loop
             playsInline
+            preload="metadata"
             onError={() => setVideoFailed(true)}
             aria-label={heroAlt}
             className="absolute inset-0 h-full w-full object-cover object-center"
@@ -129,6 +130,7 @@ export function HomePage() {
             alt={heroAlt}
             fallbackTitle={settings.brandName}
             loading="eager"
+            fetchPriority="high"
             className="absolute inset-0 h-full w-full object-cover object-center"
           />
         )}

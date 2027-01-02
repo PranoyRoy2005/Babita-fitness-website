@@ -734,11 +734,120 @@ export const weightsService = {
   },
 };
 
-export type MediaFolder = 'logo' | 'hero' | 'founder' | 'contact' | 'gallery';
+export type MediaFolder = 'logo' | 'hero' | 'founder' | 'contact' | 'gallery' | 'video';
+
+const SITE_MEDIA_BUCKET = 'site-media';
+const SAFE_CDN_CACHE_SECONDS = '31536000'; // 1 year immutable CDN cache for fast repeat loading
+
+function createMediaUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}-4000-8000-${Math.random()
+    .toString(16)
+    .slice(2, 14)}`;
+}
 
 export const siteMediaService = {
-  async uploadImage(
+  /**
+   * Direct browser-to-Supabase Storage upload (works natively on Vercel and Express).
+   * Protected by RLS policy requiring public.is_studio_admin().
+   */
+  async uploadImageDirect(
     folder: MediaFolder,
+    blob: Blob,
+    mime: string,
+    ext: string
+  ): Promise<DbResult<{ url: string; storagePath: string; bytes: number }>> {
+    try {
+      const client = requireSupabase();
+      const storagePath = `${folder}/${createMediaUuid()}.${ext}`;
+      const { error: uploadErr } = await client.storage
+        .from(SITE_MEDIA_BUCKET)
+        .upload(storagePath, blob, {
+          contentType: mime,
+          cacheControl: SAFE_CDN_CACHE_SECONDS,
+          upsert: false,
+        });
+      if (uploadErr) {
+        return {
+          data: null,
+          error: formatDbError(uploadErr, 'Could not upload image to Supabase Storage.'),
+        };
+      }
+      const { data: pub } = client.storage.from(SITE_MEDIA_BUCKET).getPublicUrl(storagePath);
+      return {
+        data: {
+          url: pub.publicUrl,
+          storagePath,
+          bytes: blob.size,
+        },
+        error: null,
+      };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to upload image to cloud storage.') };
+    }
+  },
+
+  /**
+   * Direct browser-to-Supabase Storage video upload (MP4/WebM up to 45 MB).
+   */
+  async uploadVideoDirect(
+    file: File,
+    mime: string,
+    ext: string
+  ): Promise<DbResult<{ url: string; storagePath: string; bytes: number }>> {
+    try {
+      const client = requireSupabase();
+      const storagePath = `video/${createMediaUuid()}.${ext}`;
+      const { error: uploadErr } = await client.storage
+        .from(SITE_MEDIA_BUCKET)
+        .upload(storagePath, file, {
+          contentType: mime,
+          cacheControl: SAFE_CDN_CACHE_SECONDS,
+          upsert: false,
+        });
+      if (uploadErr) {
+        return {
+          data: null,
+          error: formatDbError(uploadErr, 'Could not upload video to Supabase Storage.'),
+        };
+      }
+      const { data: pub } = client.storage.from(SITE_MEDIA_BUCKET).getPublicUrl(storagePath);
+      return {
+        data: {
+          url: pub.publicUrl,
+          storagePath,
+          bytes: file.size,
+        },
+        error: null,
+      };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to upload video to cloud storage.') };
+    }
+  },
+
+  async deleteStorageFileDirect(storagePath: string): Promise<DbResult<true>> {
+    try {
+      const client = requireSupabase();
+      const { error } = await client.storage.from(SITE_MEDIA_BUCKET).remove([storagePath]);
+      if (error) {
+        return {
+          data: null,
+          error: formatDbError(error, 'Could not remove file from cloud storage.'),
+        };
+      }
+      return { data: true, error: null };
+    } catch (err) {
+      return { data: null, error: formatDbError(err, 'Unable to remove file from cloud storage.') };
+    }
+  },
+
+  /**
+   * Fallback server upload endpoint (used when running on Express with service-role key).
+   */
+  async uploadImage(
+    folder: Exclude<MediaFolder, 'video'>,
     dataUrl: string
   ): Promise<DbResult<{ url: string; storagePath: string; bytes: number }>> {
     try {
@@ -754,6 +863,13 @@ export const siteMediaService = {
         },
         body: JSON.stringify({ folder, dataUrl }),
       });
+      const contentType = res.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/json')) {
+        return {
+          data: null,
+          error: 'Cloud upload requires running the site media SQL migration in Supabase.',
+        };
+      }
       const json = await parseJsonSafe<{
         url?: string;
         storagePath?: string;
@@ -784,9 +900,12 @@ export const siteMediaService = {
   },
 
   async deleteStorageFile(storagePath: string): Promise<DbResult<true>> {
+    const direct = await this.deleteStorageFileDirect(storagePath);
+    if (!direct.error) return direct;
+
     try {
       const token = await getAccessToken();
-      if (!token) return { data: null, error: 'Admin sign-in session is required.' };
+      if (!token) return { data: null, error: direct.error };
       const res = await fetch('/api/admin/media', {
         method: 'DELETE',
         headers: {
@@ -795,20 +914,12 @@ export const siteMediaService = {
         },
         body: JSON.stringify({ storagePath }),
       });
-      const json = await parseJsonSafe<{ deleted?: boolean; error?: string }>(res);
       if (!res.ok) {
-        return {
-          data: null,
-          error: toFriendlyHttpError(
-            res.status,
-            json?.error,
-            'Could not remove image from cloud storage.'
-          ),
-        };
+        return { data: null, error: direct.error };
       }
       return { data: true, error: null };
-    } catch (err) {
-      return { data: null, error: formatDbError(err, 'Unable to reach media endpoint.') };
+    } catch {
+      return { data: null, error: direct.error };
     }
   },
 

@@ -345,19 +345,39 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Public runtime browser configuration (strictly anon/publishable key only; never service-role key)
+  // Public runtime browser configuration (strictly anon/publishable key only; never service-role or secret keys)
   app.get('/api/config', (_req, res) => {
+    const clean = (v?: string) => (v ?? '').trim().replace(/^['"]|['"]$/g, '').trim();
+    const isBlockedSecretKey = (v: string) =>
+      !v ||
+      (Boolean(SUPABASE_SERVICE_ROLE_KEY) && v === SUPABASE_SERVICE_ROLE_KEY) ||
+      v.startsWith('sb_secret_');
+
     const supabaseUrl =
-      process.env.VITE_SUPABASE_URL?.trim() || process.env.SUPABASE_URL?.trim() || '';
+      clean(process.env.VITE_SUPABASE_URL) ||
+      clean(process.env.SUPABASE_URL) ||
+      clean(process.env.NEXT_PUBLIC_SUPABASE_URL);
+
     const candidateAnonKey =
-      process.env.VITE_SUPABASE_ANON_KEY?.trim() || process.env.SUPABASE_ANON_KEY?.trim() || '';
-    const supabaseAnonKey =
-      candidateAnonKey && candidateAnonKey !== SUPABASE_SERVICE_ROLE_KEY ? candidateAnonKey : '';
+      clean(process.env.VITE_SUPABASE_ANON_KEY) ||
+      clean(process.env.VITE_SUPABASE_PUBLISHABLE_KEY) ||
+      clean(process.env.SUPABASE_ANON_KEY) ||
+      clean(process.env.SUPABASE_PUBLISHABLE_KEY) ||
+      clean(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) ||
+      clean(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
+
+    const supabaseAnonKey = isBlockedSecretKey(candidateAnonKey) ? '' : candidateAnonKey;
+
+    const missing: string[] = [];
+    if (!supabaseUrl) missing.push('VITE_SUPABASE_URL');
+    if (!supabaseAnonKey) missing.push('VITE_SUPABASE_ANON_KEY');
 
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       supabaseUrl,
       supabaseAnonKey,
+      configured: missing.length === 0,
+      missing,
     });
   });
 

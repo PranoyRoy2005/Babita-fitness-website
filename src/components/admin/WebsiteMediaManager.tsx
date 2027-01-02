@@ -1,10 +1,14 @@
 import { useRef, useState } from 'react';
-import { ImagePlus, Plus, Trash2, Upload, Video, X } from 'lucide-react';
+import { AlertCircle, ImagePlus, Plus, Trash2, Upload, Video, X } from 'lucide-react';
 import { useData } from '../../store/DataContext';
-import { readImageFileAsDataUrl, safeImageUrl, safeVideoUrl } from '../../lib/media';
+import {
+  processImageForUpload,
+  safeImageUrl,
+  safeVideoUrl,
+  validateVideoFile,
+} from '../../lib/media';
 import { STUDIO_IMAGES } from '../../lib/images';
 import { siteMediaService, type MediaFolder } from '../../lib/supabase/services';
-import { isSupabaseConfigured } from '../../lib/supabase/client';
 import type { WebsiteGalleryItem } from '../../types';
 import { Button } from '../ui/Button';
 import { Card, CardDescription, CardHeader, CardTitle } from '../ui/Card';
@@ -46,7 +50,7 @@ function ImageUploadOrUrlField({
   helperText,
   fallbackUrl,
 }: ImagePickerProps) {
-  const { user } = useData();
+  const { user, isLiveAuth } = useData();
   const { notify } = useToast();
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -58,33 +62,46 @@ function ImageUploadOrUrlField({
     e.target.value = '';
     if (!file) return;
     setUploading(true);
-    const res = await readImageFileAsDataUrl(file, { maxWidth, preserveAlpha });
+    const res = await processImageForUpload(file, { maxWidth, preserveAlpha });
     if (res.error || !res.dataUrl) {
       setUploading(false);
       notify('Image upload failed', res.error ?? 'Could not process image.', 'error');
       return;
     }
 
-    if (isSupabaseConfigured && user?.role === 'admin') {
-      const uploaded = await siteMediaService.uploadImage(folder, res.dataUrl);
-      setUploading(false);
-      if (uploaded.data) {
-        onChange(uploaded.data.url, uploaded.data.storagePath);
-        notify('Uploaded to cloud storage', 'Your image is saved and visible across all devices.');
+    if (isLiveAuth && user?.role === 'admin') {
+      // 1) Primary: direct browser-to-Supabase Storage upload (works natively on Vercel + fast CDN)
+      if (res.blob && res.mime && res.ext) {
+        const direct = await siteMediaService.uploadImageDirect(folder, res.blob, res.mime, res.ext);
+        if (direct.data) {
+          setUploading(false);
+          onChange(direct.data.url, direct.data.storagePath);
+          notify('Saved to cloud', 'Optimized WebP image is live for all visitors on every device.');
+          return;
+        }
+        // 2) Fallback: Express backend upload route (if running on Node host)
+        if (folder !== 'video') {
+          const fallback = await siteMediaService.uploadImage(folder, res.dataUrl);
+          if (fallback.data) {
+            setUploading(false);
+            onChange(fallback.data.url, fallback.data.storagePath);
+            notify('Saved to cloud', 'Your image is live for all visitors on every device.');
+            return;
+          }
+        }
+        setUploading(false);
+        notify(
+          'Cloud upload failed — run SQL setup first',
+          `${direct.error ?? 'Supabase Storage bucket "site-media" is not ready.'} Run supabase/migrations/20270102_site_media_storage.sql in Supabase SQL Editor.`,
+          'error'
+        );
         return;
       }
-      onChange(res.dataUrl);
-      notify(
-        'Saved locally (cloud unavailable)',
-        uploaded.error ?? 'Run the site media SQL migration in Supabase to enable cloud storage.',
-        'error'
-      );
-      return;
     }
 
     setUploading(false);
     onChange(res.dataUrl);
-    notify('Image ready', 'Your updated image is live on this browser.');
+    notify('Image preview ready', 'Connect Supabase Storage so all visitors see this image.');
   };
 
   return (
@@ -156,15 +173,54 @@ function ImageUploadOrUrlField({
 }
 
 export function WebsiteMediaManager() {
-  const { settings, galleryItems, updateSettings, addGalleryItem, updateGalleryItem, deleteGalleryItem } =
-    useData();
+  const {
+    settings,
+    galleryItems,
+    user,
+    isLiveAuth,
+    mediaSyncError,
+    updateSettings,
+    addGalleryItem,
+    updateGalleryItem,
+    deleteGalleryItem,
+  } = useData();
   const { notify } = useToast();
+  const videoFileRef = useRef<HTMLInputElement | null>(null);
+  const [videoUploading, setVideoUploading] = useState(false);
   const [newGalleryTitle, setNewGalleryTitle] = useState('');
   const [newGalleryCategory, setNewGalleryCategory] =
     useState<WebsiteGalleryItem['category']>('Yoga Practice');
   const [newGalleryCaption, setNewGalleryCaption] = useState('');
   const [newGalleryImage, setNewGalleryImage] = useState('');
   const [newGalleryStoragePath, setNewGalleryStoragePath] = useState<string | undefined>(undefined);
+
+  const handleVideoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const check = validateVideoFile(file);
+    if (!check.valid) {
+      notify('Invalid video', check.error ?? 'Choose an MP4 or WebM file under 45 MB.', 'error');
+      return;
+    }
+    if (!isLiveAuth || user?.role !== 'admin') {
+      notify('Cloud sign-in required', 'Sign in as admin to upload background video.', 'error');
+      return;
+    }
+    setVideoUploading(true);
+    const uploaded = await siteMediaService.uploadVideoDirect(file, check.mime, check.ext);
+    setVideoUploading(false);
+    if (uploaded.error || !uploaded.data) {
+      notify(
+        'Video upload failed',
+        `${uploaded.error ?? 'Bucket "site-media" is not ready.'} Run supabase/migrations/20270102_site_media_storage.sql in Supabase SQL Editor.`,
+        'error'
+      );
+      return;
+    }
+    updateSettings({ heroVideoUrl: uploaded.data.url });
+    notify('Hero video uploaded', 'Your background video is now saved in cloud storage for all visitors.');
+  };
 
   const handleAddGallery = (e: React.FormEvent) => {
     e.preventDefault();
@@ -196,6 +252,19 @@ export function WebsiteMediaManager() {
 
   return (
     <div className="space-y-8">
+      {mediaSyncError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-sm border border-[#E2C5C2] bg-[#FCF7F6] px-4 py-3 text-xs leading-relaxed text-[#7A3530]"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#8F2D27]" />
+          <div>
+            <p className="font-medium">Cloud media sync needs one Supabase setup step</p>
+            <p className="mt-0.5">{mediaSyncError}</p>
+          </div>
+        </div>
+      )}
+
       {/* Brand Logo & Hero Media */}
       <Card padding="lg">
         <CardHeader>
@@ -277,27 +346,52 @@ export function WebsiteMediaManager() {
               </div>
             </div>
 
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-              <div className="flex-1">
-                <Input
-                  label="Hero video URL (.mp4 or .webm)"
-                  type="url"
-                  value={settings.heroVideoUrl ?? ''}
-                  onChange={(e) => updateSettings({ heroVideoUrl: e.target.value })}
-                  placeholder="https://example.com/studio-flow.mp4"
-                />
+            <div className="space-y-3">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                <div className="flex-1">
+                  <Input
+                    label="Hero video URL (.mp4 or .webm)"
+                    type="url"
+                    value={settings.heroVideoUrl ?? ''}
+                    onChange={(e) => updateSettings({ heroVideoUrl: e.target.value })}
+                    placeholder="https://... or upload an MP4/WebM file below"
+                  />
+                </div>
+                {settings.heroVideoUrl && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    leftIcon={<X className="h-3.5 w-3.5" />}
+                    onClick={() => updateSettings({ heroVideoUrl: '' })}
+                  >
+                    Remove Video
+                  </Button>
+                )}
               </div>
-              {settings.heroVideoUrl && (
+
+              <div className="flex flex-wrap items-center gap-3">
+                <input
+                  ref={videoFileRef}
+                  type="file"
+                  accept="video/mp4,video/webm"
+                  className="hidden"
+                  onChange={(e) => void handleVideoFile(e)}
+                />
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
-                  leftIcon={<X className="h-3.5 w-3.5" />}
-                  onClick={() => updateSettings({ heroVideoUrl: '' })}
+                  loading={videoUploading}
+                  leftIcon={<Upload className="h-3.5 w-3.5" />}
+                  onClick={() => videoFileRef.current?.click()}
                 >
-                  Remove Video
+                  {videoUploading ? 'Uploading Video...' : 'Upload MP4 / WebM Video'}
                 </Button>
-              )}
+                <span className="text-xs text-[#6B776E]">
+                  Up to 45 MB (short looping 1080p/720p clips load fastest).
+                </span>
+              </div>
             </div>
 
             {validHeroVideo && (
@@ -309,6 +403,7 @@ export function WebsiteMediaManager() {
                   muted
                   loop
                   playsInline
+                  preload="metadata"
                   className="h-full w-full object-cover"
                 />
               </div>

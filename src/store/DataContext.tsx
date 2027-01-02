@@ -12,6 +12,7 @@ import {
 import { normalizeAttendanceStatus } from '../lib/attendance';
 import {
   ensureSupabaseInitialized,
+  getSupabaseConfigErrorMessage,
   isSupabaseConfigured,
   supabase,
 } from '../lib/supabase/client';
@@ -182,6 +183,7 @@ interface DataContextValue extends PersistedState {
   dataLoading: boolean;
   hasLoadedData: boolean;
   dataError: string | null;
+  mediaSyncError: string | null;
   isLiveAuth: boolean;
   passwordRecovery: boolean;
   currentStudent: Student | null;
@@ -296,6 +298,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [dataLoading, setDataLoading] = useState<boolean>(false);
   const [hasLoadedData, setHasLoadedData] = useState<boolean>(!isSupabaseConfigured);
   const [dataError, setDataError] = useState<string | null>(null);
+  const [mediaSyncError, setMediaSyncError] = useState<string | null>(null);
   const founderNameRef = useRef<string>(state.settings.founderName);
   const settingsRef = useRef<StudioSettings>(state.settings);
   const galleryItemsRef = useRef<WebsiteGalleryItem[]>(state.galleryItems);
@@ -339,9 +342,20 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         siteMediaService.listGallery(),
       ]);
       if (cancelled) return;
+
+      if (settingsRes.error || galleryRes.error) {
+        setMediaSyncError(
+          settingsRes.error ??
+            galleryRes.error ??
+            'Cloud website media tables are not ready yet. Run supabase/migrations/20270102_site_media_storage.sql in Supabase SQL Editor.'
+        );
+      } else {
+        setMediaSyncError(null);
+      }
+
       setState((prev) => {
         const nextSettings =
-          settingsRes.data && typeof settingsRes.data === 'object'
+          !settingsRes.error && settingsRes.data && typeof settingsRes.data === 'object'
             ? { ...INITIAL_SETTINGS, ...prev.settings, ...(settingsRes.data as Partial<StudioSettings>) }
             : prev.settings;
         const nextGallery =
@@ -356,6 +370,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
                 isPlaceholder: false,
               }))
             : prev.galleryItems;
+        settingsRef.current = nextSettings;
+        galleryItemsRef.current = nextGallery;
         return {
           ...prev,
           settings: nextSettings,
@@ -755,8 +771,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       if (!ready) {
         return {
           ok: false,
-          error:
-            'Authentication service is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your hosting environment settings.',
+          error: getSupabaseConfigErrorMessage(),
         };
       }
       const res = await signInWithSupabase(email, password);
@@ -786,8 +801,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     if (!ready) {
       return {
         ok: false,
-        error:
-          'Authentication service is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your hosting environment settings.',
+        error: getSupabaseConfigErrorMessage(),
       };
     }
     const res = await requestPasswordReset(email);
@@ -802,7 +816,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     const ready = await ensureSupabaseInitialized();
     setSupabaseReady(ready);
     if (!ready) {
-      return { ok: false, error: 'Authentication service is not configured.' };
+      return { ok: false, error: getSupabaseConfigErrorMessage() };
     }
     const res = await updatePasswordWithSupabase(newPassword);
     if (res.error) return { ok: false, error: res.error };
@@ -832,7 +846,17 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       settingsRef.current = nextSettings;
       setState((prev) => ({ ...prev, settings: { ...prev.settings, ...patch } }));
       if (isSupabaseConfigured && user?.role === 'admin') {
-        void siteMediaService.saveSettings(nextSettings as unknown as Record<string, unknown>);
+        void siteMediaService
+          .saveSettings(nextSettings as unknown as Record<string, unknown>)
+          .then((res) => {
+            if (res.error) {
+              setMediaSyncError(
+                `${res.error} Run supabase/migrations/20270102_site_media_storage.sql in Supabase SQL Editor.`
+              );
+            } else {
+              setMediaSyncError(null);
+            }
+          });
       }
     },
     [user?.role]
@@ -902,6 +926,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             storage_path: item.storagePath ?? null,
           });
           if (res.data) {
+            setMediaSyncError(null);
             const saved = res.data;
             setState((prev) => ({
               ...prev,
@@ -919,6 +944,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
                   : g
               ),
             }));
+          } else if (res.error) {
+            setMediaSyncError(
+              `${res.error} Run supabase/migrations/20270102_site_media_storage.sql in Supabase SQL Editor.`
+            );
           }
         })();
       }
@@ -1590,6 +1619,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       dataLoading,
       hasLoadedData,
       dataError,
+      mediaSyncError,
       isLiveAuth: supabaseReady,
       passwordRecovery,
       currentStudent,
@@ -1638,6 +1668,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       dataLoading,
       hasLoadedData,
       dataError,
+      mediaSyncError,
       supabaseReady,
       passwordRecovery,
       currentStudent,

@@ -2,27 +2,42 @@
 -- BABITA FITNESS — CLOUD MEDIA STORAGE & WEBSITE GALLERY MIGRATION
 -- Creates:
 --   1. Public Storage bucket: site-media (1 GB free-tier quota on Supabase)
+--      Supports optimized WebP/JPEG/PNG/GIF images AND MP4/WebM hero videos.
 --   2. public.site_settings (shared brand logo, hero media, descriptions, links)
 --   3. public.website_gallery_items (public gallery photos & captions)
 -- Security:
---   - Anyone can read published website settings & gallery photos.
+--   - Anyone can read published website settings & gallery photos/videos.
 --   - Only verified active studio administrators can upload, edit, or delete.
 -- =====================================================================
 
--- 1. Create public storage bucket for website images (logo, hero, founder, contact, gallery)
+-- 1. Create public storage bucket for website media (logo, hero image/video, founder, contact, gallery)
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values (
   'site-media',
   'site-media',
   true,
-  6291456, -- 6 MB per optimized image file
-  array['image/jpeg', 'image/png', 'image/webp', 'image/gif']
+  52428800, -- 50 MB max single file (Supabase Free plan limit; used for hero video)
+  array[
+    'image/webp',
+    'image/jpeg',
+    'image/png',
+    'image/gif',
+    'video/mp4',
+    'video/webm'
+  ]
 )
 on conflict (id) do update
 set
   public = true,
-  file_size_limit = 6291456,
-  allowed_mime_types = array['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+  file_size_limit = 52428800,
+  allowed_mime_types = array[
+    'image/webp',
+    'image/jpeg',
+    'image/png',
+    'image/gif',
+    'video/mp4',
+    'video/webm'
+  ];
 
 -- Storage RLS policies for site-media bucket
 drop policy if exists "Public can view site media" on storage.objects;

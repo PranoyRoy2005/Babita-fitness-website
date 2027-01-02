@@ -39,6 +39,9 @@ export function PublicLayout() {
               <img
                 src={logoSrc}
                 alt={`${settings.brandName} logo`}
+                loading="eager"
+                decoding="async"
+                fetchPriority="high"
                 className="h-8 w-8 sm:h-9 sm:w-9 shrink-0 rounded-sm object-contain transition-all duration-300"
               />
             )}
