@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { ArrowLeft, LogOut, Menu, X } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Loader2, LogOut, Menu, RefreshCw, X } from 'lucide-react';
 import { useData } from '../../store/DataContext';
 import { cn, getInitials } from '../../lib/format';
+import { DashboardSkeleton } from '../ui/States';
+import { safeImageUrl } from '../../lib/media';
 
 export interface SidebarItem {
   label: string;
@@ -19,7 +21,7 @@ interface DashboardLayoutProps {
 }
 
 export function DashboardLayout({ areaLabel, title, items }: DashboardLayoutProps) {
-  const { settings, user, logout } = useData();
+  const { settings, user, logout, dataLoading, hasLoadedData, dataError, refreshData } = useData();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -28,11 +30,23 @@ export function DashboardLayout({ areaLabel, title, items }: DashboardLayoutProp
     navigate('/login');
   };
 
+  const logoSrc = safeImageUrl(settings.logoUrl);
+
   const navContent = (
     <div className="flex h-full flex-col">
       <div className="border-b border-[#E5DFD2] px-6 py-5">
-        <Link to="/" className="font-serif text-lg font-medium text-[#163324] whitespace-nowrap">
-          {settings.brandName}
+        <Link
+          to="/"
+          className="inline-flex items-center gap-2.5 font-serif text-lg font-medium text-[#163324] whitespace-nowrap transition-all duration-300"
+        >
+          {logoSrc && (
+            <img
+              src={logoSrc}
+              alt={`${settings.brandName} logo`}
+              className="h-8 w-8 shrink-0 rounded-sm object-contain transition-all duration-300"
+            />
+          )}
+          <span className="transition-transform duration-300">{settings.brandName}</span>
         </Link>
         <p className="mt-1 text-xs text-[#5D6B61]">{areaLabel}</p>
       </div>
@@ -96,6 +110,7 @@ export function DashboardLayout({ areaLabel, title, items }: DashboardLayoutProp
         <div className="flex flex-col gap-1">
           <Link
             to="/"
+            onClick={() => setSidebarOpen(false)}
             className="flex items-center gap-2 rounded-sm px-2 py-2 text-xs text-[#526056] hover:bg-[#EFEAE0] hover:text-[#163324] transition-colors"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -115,7 +130,7 @@ export function DashboardLayout({ areaLabel, title, items }: DashboardLayoutProp
   );
 
   return (
-    <div className="min-h-screen bg-[#FAF8F3] text-[#1C261F] flex">
+    <div className="min-h-screen bg-[#FAF8F3] text-[#1C261F] flex overflow-x-clip">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:block w-64 shrink-0 border-r border-[#E3DDD0] bg-[#FDFCF9] sticky top-0 h-screen">
         {navContent}
@@ -145,7 +160,7 @@ export function DashboardLayout({ areaLabel, title, items }: DashboardLayoutProp
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-[#E3DDD0] bg-[#FAF8F3]/95 backdrop-blur-sm px-5 lg:px-8">
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-[#E3DDD0] bg-[#FAF8F3]/95 backdrop-blur-sm px-4 sm:px-5 lg:px-8">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -170,8 +185,39 @@ export function DashboardLayout({ areaLabel, title, items }: DashboardLayoutProp
           </Link>
         </header>
 
-        <main className="flex-1 px-5 py-7 lg:px-8 lg:py-8 max-w-7xl w-full mx-auto">
-          <Outlet />
+        <main className="flex-1 min-w-0 px-4 py-5 sm:px-5 sm:py-7 lg:px-8 lg:py-8 max-w-7xl w-full mx-auto space-y-5">
+          {dataError && (
+            <div
+              role="alert"
+              className="flex flex-col gap-3 rounded-sm border border-[#E2C5C2] bg-[#FCF7F6] px-4 py-3 text-sm text-[#7A3530] sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#8F2D27]" aria-hidden="true" />
+                <p className="leading-snug">{dataError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void refreshData()}
+                disabled={dataLoading}
+                className="inline-flex items-center justify-center gap-1.5 rounded-sm border border-[#D4ABA7] bg-[#FDFCF9] px-3 py-1.5 text-xs font-medium text-[#5A1E1A] hover:bg-[#F4E3E1] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw className={cn('h-3.5 w-3.5', dataLoading && 'animate-spin')} />
+                {dataLoading ? 'Retrying...' : 'Retry'}
+              </button>
+            </div>
+          )}
+
+          {dataLoading && hasLoadedData && (
+            <div
+              className="flex items-center gap-2 text-xs text-[#5D6B61]"
+              aria-live="polite"
+            >
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#5F7A61]" aria-hidden="true" />
+              Refreshing studio records...
+            </div>
+          )}
+
+          {dataLoading && !hasLoadedData ? <DashboardSkeleton /> : <Outlet />}
         </main>
       </div>
     </div>

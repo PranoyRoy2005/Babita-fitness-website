@@ -8,6 +8,7 @@ import { z } from 'zod';
 import type { Database } from './src/lib/supabase/types.ts';
 import {
   calculateMonthlyDueDate,
+  getLocalTodayISO,
   isValidISODate,
   isValidMonthYear,
 } from './src/lib/fees.ts';
@@ -18,8 +19,9 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT ?? 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
-// Private server-side Supabase credentials — NEVER exposed to frontend code.
-const SUPABASE_URL = process.env.SUPABASE_URL?.trim() ?? '';
+// Private server-side Supabase credentials — NEVER expose SUPABASE_SERVICE_ROLE_KEY to frontend code.
+const SUPABASE_URL =
+  process.env.SUPABASE_URL?.trim() || process.env.VITE_SUPABASE_URL?.trim() || '';
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ?? '';
 
 let cachedAdminClient: SupabaseClient<Database> | null = null;
@@ -72,7 +74,7 @@ async function requireAdmin(req: AuthedAdminRequest, res: Response, next: NextFu
       .from('users')
       .select('id, role, is_active')
       .eq('id', authData.user.id)
-      .single();
+      .maybeSingle();
 
     if (userError || !userRow || userRow.role !== 'admin' || !userRow.is_active) {
       res.status(403).json({ error: 'Administrator privileges are required.' });
@@ -142,6 +144,13 @@ const overrideDueDateSchema = z.object({
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
   app.use(express.json({ limit: '1mb' }));
 
   // Public health check without exposing secrets or DB internals
@@ -203,7 +212,7 @@ async function startServer() {
         return;
       }
 
-      const joinedDate = input.joined_date ?? new Date().toISOString().slice(0, 10);
+      const joinedDate = input.joined_date ?? getLocalTodayISO();
       const joiningMonthYear = joinedDate.slice(0, 7);
 
       const { error: profileError } = await adminClient.from('student_profiles').insert({
@@ -224,6 +233,9 @@ async function startServer() {
         return;
       }
 
+      const warnings: string[] = [];
+      let initialFeesCount = 0;
+
       if (input.batch_id) {
         const { error: enrollError } = await adminClient.from('batch_enrollments').insert({
           batch_id: input.batch_id,
@@ -231,6 +243,7 @@ async function startServer() {
         });
         if (enrollError) {
           console.error('Batch enrollment warning:', enrollError);
+          warnings.push('Student account created, but batch enrollment could not be saved.');
         }
       }
 
@@ -251,6 +264,9 @@ async function startServer() {
         });
         if (admFeeError) {
           console.error('Admission fee creation warning:', admFeeError);
+          warnings.push('Initial admission fee record could not be created.');
+        } else {
+          initialFeesCount += 1;
         }
       }
 
@@ -270,6 +286,9 @@ async function startServer() {
         });
         if (monFeeError) {
           console.error('Monthly fee creation warning:', monFeeError);
+          warnings.push('Initial monthly fee record could not be created.');
+        } else {
+          initialFeesCount += 1;
         }
       }
 
@@ -277,6 +296,8 @@ async function startServer() {
         user_id: createdAuthUserId,
         email: input.email.toLowerCase(),
         joined_date: joinedDate,
+        initial_fees_count: initialFeesCount,
+        warnings,
       });
     } catch (err) {
       if (createdAuthUserId) {
@@ -421,6 +442,24 @@ async function startServer() {
     }
 
     try {
+      const { data: existing, error: fetchError } = await adminClient
+        .from('fees')
+        .select('id, status')
+        .eq('id', feeId.data)
+        .single();
+
+      if (fetchError || !existing) {
+        res.status(404).json({ error: 'Fee record not found.' });
+        return;
+      }
+
+      if (existing.status === 'paid') {
+        res.status(409).json({
+          error: 'Settled payment records cannot have their due date modified.',
+        });
+        return;
+      }
+
       const { data: updated, error: updateError } = await adminClient
         .from('fees')
         .update({
@@ -428,6 +467,7 @@ async function startServer() {
           due_date_overridden: true,
         })
         .eq('id', feeId.data)
+        .eq('status', 'pending')
         .select()
         .single();
 
@@ -441,6 +481,10 @@ async function startServer() {
       console.error('Due date override error:', err);
       res.status(500).json({ error: 'Unexpected server error while updating due date.' });
     }
+  });
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   if (!isProduction) {

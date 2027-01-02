@@ -25,7 +25,7 @@ export function StudentProfile() {
   if (!currentStudent) {
     return (
       <EmptyState
-        title="Profile unavailable"
+        title="No student information available yet."
         description="Contact your studio instructor to confirm your student enrollment."
       />
     );
@@ -154,8 +154,13 @@ export function StudentProfile() {
           </div>
           <p className="mt-6 border-t border-[#EAE4D7] pt-4 text-xs text-[#6B776E]">
             To update your phone number, emergency contact, or batch assignment, please contact{' '}
-            {settings.founderName} at{' '}
-            <span className="font-mono text-[#1C261F]">{settings.phone}</span>.
+            {settings.founderName}
+            {settings.phone ? (
+              <>
+                {' '}at <span className="font-mono text-[#1C261F]">{settings.phone}</span>
+              </>
+            ) : null}
+            .
           </p>
         </Card>
       </div>

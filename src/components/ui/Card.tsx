@@ -9,8 +9,8 @@ export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
 const paddingMap = {
   none: '',
   sm: 'p-4',
-  md: 'p-6',
-  lg: 'p-8',
+  md: 'p-4 sm:p-6',
+  lg: 'p-5 sm:p-8',
 };
 
 const toneMap = {
@@ -29,7 +29,7 @@ export function Card({
 }: CardProps) {
   return (
     <div
-      className={cn('rounded-sm', toneMap[tone], paddingMap[padding], className)}
+      className={cn('min-w-0 rounded-sm', toneMap[tone], paddingMap[padding], className)}
       {...props}
     >
       {children}
@@ -45,7 +45,7 @@ export function CardHeader({
   children: React.ReactNode;
 }) {
   return (
-    <div className={cn('flex items-start justify-between gap-4 pb-4 border-b border-[#EAE4D7]', className)}>
+    <div className={cn('flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4 pb-4 border-b border-[#EAE4D7]', className)}>
       {children}
     </div>
   );

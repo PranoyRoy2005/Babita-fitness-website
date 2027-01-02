@@ -134,7 +134,7 @@ export function StudentFees() {
       {/* Previous Payment History */}
       {myFees.length === 0 ? (
         <EmptyState
-          title="No fee records yet"
+          title="No payment records available."
           description="Admission and monthly tuition records posted by the studio administrator will appear here."
         />
       ) : (

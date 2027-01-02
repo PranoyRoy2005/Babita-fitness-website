@@ -70,19 +70,21 @@ export function StudentSchedule() {
             </div>
           </div>
 
-          <div className="flex items-start gap-3">
-            <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#5F7A61]" />
-            <div>
-              <p className="text-xs text-[#6B776E]">Location</p>
-              <p className="mt-0.5 text-[#1C261F]">{batch.location}</p>
+          {batch.location ? (
+            <div className="flex items-start gap-3">
+              <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#5F7A61]" />
+              <div>
+                <p className="text-xs text-[#6B776E]">Location</p>
+                <p className="mt-0.5 text-[#1C261F]">{batch.location}</p>
+              </div>
             </div>
-          </div>
+          ) : null}
         </div>
 
         {/* Clean Weekly Grid */}
         <div className="mt-8 border-t border-[#EAE4D7] pt-6">
           <p className="text-xs font-medium text-[#3A473E] mb-3">Weekly Rhythm</p>
-          <div className="grid grid-cols-7 gap-2">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 md:grid-cols-7">
             {WEEKDAYS.map((day) => {
               const active = batch.days.includes(day);
               const isToday = day === today;

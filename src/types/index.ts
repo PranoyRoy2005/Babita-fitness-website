@@ -40,6 +40,29 @@ export interface StudioSettings {
   instagramUrl: string;
   facebookUrl: string;
   whatsappNumber: string;
+  logoUrl?: string;
+  heroImageUrl?: string;
+  heroImageAlt?: string;
+  heroVideoUrl?: string;
+  founderImageUrl?: string;
+  founderImageAlt?: string;
+  founderImageCaption?: string;
+  contactImageUrl?: string;
+  contactImageAlt?: string;
+}
+
+export interface WebsiteGalleryItem {
+  id: string;
+  title: string;
+  category:
+    | 'Yoga Practice'
+    | 'Group Sessions'
+    | 'Personal Sessions'
+    | 'Wellness Activities'
+    | 'Events & Achievements';
+  caption: string;
+  image: string;
+  isPlaceholder?: boolean;
 }
 
 export interface AchievementItem {
@@ -134,7 +157,7 @@ export interface FeeRecord {
   dueDate: string; // YYYY-MM-DD calculated from student's feeDueDay or overridden
   dueDateOverridden?: boolean;
   paidDate?: string; // YYYY-MM-DD
-  paymentMethod?: 'UPI' | 'Bank Transfer' | 'Cash' | 'Card';
+  paymentMethod?: 'UPI' | 'Bank Transfer' | 'Cash';
   status: FeeStatus;
   notes?: string;
 }

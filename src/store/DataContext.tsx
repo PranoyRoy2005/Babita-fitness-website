@@ -1,5 +1,6 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { createId, todayISO } from '../lib/format';
+import { isAuthExpiredError, toFriendlyError } from '../lib/errors';
 import {
   calculateMonthlyDueDate,
   computeFeeStatus,
@@ -7,7 +8,6 @@ import {
   isValidFeeDueDay,
   isValidISODate,
   isValidMonthYear,
-  parseBillingPeriodToMonthYear,
 } from '../lib/fees';
 import { normalizeAttendanceStatus } from '../lib/attendance';
 import { isSupabaseConfigured, supabase } from '../lib/supabase/client';
@@ -16,7 +16,18 @@ import {
   requestPasswordReset,
   signInWithSupabase,
   signOutFromSupabase,
+  updatePasswordWithSupabase,
 } from '../lib/supabase/auth';
+import {
+  attendanceService,
+  batchesService,
+  enrollmentsService,
+  feesService,
+  inquiriesService,
+  studentsService,
+  usersService,
+  weightsService,
+} from '../lib/supabase/services';
 import type {
   AccountCredential,
   AchievementItem,
@@ -30,31 +41,25 @@ import type {
   Student,
   StudioSettings,
   TestimonialItem,
+  WebsiteGalleryItem,
   WeightLog,
   YogaProgram,
 } from '../types';
 import {
-  INITIAL_ACCOUNTS,
-  INITIAL_ACHIEVEMENTS,
-  INITIAL_ATTENDANCE,
-  INITIAL_BATCHES,
-  INITIAL_FEES,
-  INITIAL_INQUIRIES,
   INITIAL_PROGRAMS,
   INITIAL_SETTINGS,
-  INITIAL_STUDENTS,
-  INITIAL_TESTIMONIALS,
-  INITIAL_WEIGHT_LOGS,
 } from './seedData';
 
-const STORAGE_KEY = 'babita_fitness_store_v1';
-const SESSION_KEY = 'babita_fitness_session_v1';
+const LEGACY_STORAGE_KEY = 'babita_fitness_store_v1';
+const LEGACY_SESSION_KEY = 'babita_fitness_session_v1';
+const CMS_STORAGE_KEY = 'babita_fitness_cms_v1';
 
 interface PersistedState {
   settings: StudioSettings;
   achievements: AchievementItem[];
   testimonials: TestimonialItem[];
   programs: YogaProgram[];
+  galleryItems: WebsiteGalleryItem[];
   batches: Batch[];
   students: Student[];
   accounts: AccountCredential[];
@@ -64,111 +69,82 @@ interface PersistedState {
   inquiries: Inquiry[];
 }
 
-function defaultState(): PersistedState {
+interface CmsState {
+  settings: StudioSettings;
+  achievements: AchievementItem[];
+  testimonials: TestimonialItem[];
+  programs: YogaProgram[];
+  galleryItems: WebsiteGalleryItem[];
+}
+
+function emptyOperationalState() {
   return {
-    settings: INITIAL_SETTINGS,
-    achievements: INITIAL_ACHIEVEMENTS,
-    testimonials: INITIAL_TESTIMONIALS,
-    programs: INITIAL_PROGRAMS,
-    batches: INITIAL_BATCHES,
-    students: INITIAL_STUDENTS,
-    accounts: INITIAL_ACCOUNTS,
-    attendance: INITIAL_ATTENDANCE,
-    fees: INITIAL_FEES,
-    weightLogs: INITIAL_WEIGHT_LOGS,
-    inquiries: INITIAL_INQUIRIES,
+    batches: [] as Batch[],
+    students: [] as Student[],
+    accounts: [] as AccountCredential[],
+    attendance: [] as AttendanceRecord[],
+    fees: [] as FeeRecord[],
+    weightLogs: [] as WeightLog[],
+    inquiries: [] as Inquiry[],
   };
 }
 
-function loadState(): PersistedState {
+function loadCmsState(): CmsState {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaultState();
-    const parsed = JSON.parse(raw) as Partial<PersistedState>;
-    const validInquiries = Array.isArray(parsed.inquiries)
-      ? parsed.inquiries.filter(
-          (i): i is Inquiry =>
-            Boolean(i) &&
-            typeof i.full_name === 'string' &&
-            typeof i.phone_number === 'string' &&
-            typeof i.inquiry_status === 'string'
-        )
-      : INITIAL_INQUIRIES;
-
-    const rawStudents = Array.isArray(parsed.students) ? parsed.students : INITIAL_STUDENTS;
-    // Preserve all existing students; backfill feeDueDay only if absent on older records.
-    const migratedStudents: Student[] = rawStudents.map((s) => ({
-      ...s,
-      feeDueDay:
-        typeof s.feeDueDay === 'number' && isValidFeeDueDay(s.feeDueDay) ? s.feeDueDay : 5,
-    }));
-    const studentDueDayMap = new Map(migratedStudents.map((s) => [s.id, s.feeDueDay]));
-
-    const rawFees = Array.isArray(parsed.fees) ? parsed.fees : INITIAL_FEES;
-    // Preserve all existing payment records and stored dueDate values untouched.
-    const migratedFees: FeeRecord[] = rawFees.map((f) => {
-      const monthYear =
-        f.monthYear && isValidMonthYear(f.monthYear)
-          ? f.monthYear
-          : parseBillingPeriodToMonthYear(f.billingPeriod) ??
-            (isValidISODate(f.dueDate) ? f.dueDate.slice(0, 7) : undefined);
-      const dueDate =
-        f.dueDate && isValidISODate(f.dueDate)
-          ? f.dueDate
-          : monthYear
-          ? calculateMonthlyDueDate(monthYear, studentDueDayMap.get(f.studentId) ?? 5)
-          : todayISO();
+    // Purge legacy demo-seeded caches and session keys so old credentials can never resurface.
+    window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+    window.sessionStorage.removeItem(LEGACY_SESSION_KEY);
+    const raw = window.localStorage.getItem(CMS_STORAGE_KEY);
+    if (!raw) {
       return {
-        ...f,
-        monthYear,
-        dueDate,
-        dueDateOverridden: Boolean(f.dueDateOverridden),
+        settings: INITIAL_SETTINGS,
+        achievements: [],
+        testimonials: [],
+        programs: INITIAL_PROGRAMS,
+        galleryItems: [],
       };
-    });
-
+    }
+    const parsed = JSON.parse(raw) as Partial<CmsState>;
     return {
       settings: { ...INITIAL_SETTINGS, ...(parsed.settings ?? {}) },
-      achievements: Array.isArray(parsed.achievements) ? parsed.achievements : INITIAL_ACHIEVEMENTS,
-      testimonials: Array.isArray(parsed.testimonials) ? parsed.testimonials : INITIAL_TESTIMONIALS,
-      programs: Array.isArray(parsed.programs) && parsed.programs.length ? parsed.programs : INITIAL_PROGRAMS,
-      batches: Array.isArray(parsed.batches) ? parsed.batches : INITIAL_BATCHES,
-      students: migratedStudents,
-      accounts: Array.isArray(parsed.accounts) && parsed.accounts.length ? parsed.accounts : INITIAL_ACCOUNTS,
-      fees: migratedFees,
-      attendance: (() => {
-        const rawAtt = Array.isArray(parsed.attendance) ? parsed.attendance : INITIAL_ATTENDANCE;
-        const deduped = new Map<string, AttendanceRecord>();
-        for (const rec of rawAtt) {
-          if (!rec || !rec.studentId || !rec.batchId || !rec.date) continue;
-          const key = `${rec.studentId}::${rec.batchId}::${rec.date}`;
-          deduped.set(key, {
-            ...rec,
-            status: normalizeAttendanceStatus(rec.status),
-          });
-        }
-        return Array.from(deduped.values());
-      })(),
-      weightLogs: (Array.isArray(parsed.weightLogs) ? parsed.weightLogs : INITIAL_WEIGHT_LOGS).map(
-        (w) => ({
-          ...w,
-          monthYear:
-            w.monthYear && isValidMonthYear(w.monthYear) ? w.monthYear : w.date.slice(0, 7),
-        })
-      ),
-      inquiries: validInquiries.length > 0 || (Array.isArray(parsed.inquiries) && parsed.inquiries.length === 0) ? validInquiries : INITIAL_INQUIRIES,
+      achievements: Array.isArray(parsed.achievements)
+        ? parsed.achievements.filter((a) => !a.isPlaceholder)
+        : [],
+      testimonials: Array.isArray(parsed.testimonials)
+        ? parsed.testimonials.filter((t) => !t.isPlaceholder)
+        : [],
+      programs:
+        Array.isArray(parsed.programs) && parsed.programs.length
+          ? parsed.programs
+          : INITIAL_PROGRAMS,
+      galleryItems: Array.isArray(parsed.galleryItems)
+        ? parsed.galleryItems.filter((g) => !g.isPlaceholder)
+        : [],
     };
   } catch {
-    return defaultState();
+    return {
+      settings: INITIAL_SETTINGS,
+      achievements: [],
+      testimonials: [],
+      programs: INITIAL_PROGRAMS,
+      galleryItems: [],
+    };
   }
 }
 
-function loadSession(): AuthUser | null {
-  try {
-    const raw = window.sessionStorage.getItem(SESSION_KEY);
-    return raw ? (JSON.parse(raw) as AuthUser) : null;
-  } catch {
-    return null;
-  }
+function defaultState(): PersistedState {
+  return {
+    ...loadCmsState(),
+    ...emptyOperationalState(),
+  };
+}
+
+function formatTimeShort(value: string): string {
+  return typeof value === 'string' && value.length >= 5 ? value.slice(0, 5) : value;
+}
+
+function loadState(): PersistedState {
+  return defaultState();
 }
 
 export interface CreateStudentInput {
@@ -198,15 +174,19 @@ export interface CreateStudentInput {
 interface DataContextValue extends PersistedState {
   user: AuthUser | null;
   authLoading: boolean;
+  dataLoading: boolean;
+  hasLoadedData: boolean;
+  dataError: string | null;
   isLiveAuth: boolean;
+  passwordRecovery: boolean;
   currentStudent: Student | null;
-  login: (email: string, password: string) => { ok: boolean; error?: string; user?: AuthUser };
+  refreshData: () => Promise<void>;
   loginAsync: (
     email: string,
     password: string
   ) => Promise<{ ok: boolean; error?: string; user?: AuthUser }>;
   requestPasswordResetAsync: (email: string) => Promise<{ ok: boolean; error?: string; message?: string }>;
-  loginAsRolePreview: (role: 'admin' | 'student', studentId?: string) => AuthUser | null;
+  completePasswordResetAsync: (newPassword: string) => Promise<{ ok: boolean; error?: string }>;
   logout: () => void;
 
   // Settings, Achievements, Testimonials & Programs
@@ -218,6 +198,9 @@ interface DataContextValue extends PersistedState {
   addTestimonial: (item: Omit<TestimonialItem, 'id'>) => void;
   updateTestimonial: (id: string, patch: Partial<TestimonialItem>) => void;
   deleteTestimonial: (id: string) => void;
+  addGalleryItem: (item: Omit<WebsiteGalleryItem, 'id'>) => void;
+  updateGalleryItem: (id: string, patch: Partial<WebsiteGalleryItem>) => void;
+  deleteGalleryItem: (id: string) => void;
 
   // Students (admin-created only)
   createStudent: (input: CreateStudentInput) => {
@@ -295,38 +278,42 @@ interface DataContextValue extends PersistedState {
     patch: { inquiry_status?: InquiryStatus; admin_notes?: string; student_account_created?: boolean }
   ) => void;
   deleteInquiry: (id: string) => void;
-
-  // Utility
-  resetDemoData: () => void;
 }
 
 const DataContext = createContext<DataContextValue | null>(null);
 
 export function DataProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<PersistedState>(() => loadState());
-  const [user, setUser] = useState<AuthUser | null>(() => (isSupabaseConfigured ? null : loadSession()));
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(isSupabaseConfigured);
+  const [passwordRecovery, setPasswordRecovery] = useState<boolean>(false);
+  const [dataLoading, setDataLoading] = useState<boolean>(false);
+  const [hasLoadedData, setHasLoadedData] = useState<boolean>(!isSupabaseConfigured);
+  const [dataError, setDataError] = useState<string | null>(null);
+  const founderNameRef = useRef<string>(state.settings.founderName);
+  const hydrationSeqRef = useRef<number>(0);
 
   useEffect(() => {
+    founderNameRef.current = state.settings.founderName;
+  }, [state.settings.founderName]);
+
+  // Persist only editable website CMS content locally; never cache operational PII in localStorage.
+  useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      const cms: CmsState = {
+        settings: state.settings,
+        achievements: state.achievements,
+        testimonials: state.testimonials,
+        programs: state.programs,
+        galleryItems: state.galleryItems,
+      };
+      window.localStorage.setItem(CMS_STORAGE_KEY, JSON.stringify(cms));
     } catch {
       // Ignore quota errors gracefully
     }
-  }, [state]);
+  }, [state.settings, state.achievements, state.testimonials, state.programs, state.galleryItems]);
 
-  useEffect(() => {
-    if (isSupabaseConfigured) return;
-    try {
-      if (user) {
-        window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(user));
-      } else {
-        window.sessionStorage.removeItem(SESSION_KEY);
-      }
-    } catch {
-      // Ignore storage errors
-    }
-  }, [user]);
+  // Auth sessions are managed strictly by Supabase Auth; never persist user role objects in sessionStorage.
 
   // Restore active Supabase session on mount and subscribe to auth state changes.
   useEffect(() => {
@@ -343,7 +330,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         setUser({
           id: data.userId,
           email: data.email,
-          name: data.role === 'admin' ? state.settings.founderName : data.email.split('@')[0],
+          name: data.role === 'admin' ? founderNameRef.current : data.email.split('@')[0],
           role: data.role,
           studentId: data.role === 'student' ? data.userId : undefined,
         });
@@ -354,8 +341,15 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     })();
 
     const { data: listener } = supabase.auth.onAuthStateChange((event) => {
-      if (event === 'SIGNED_OUT') {
+      if (event === 'PASSWORD_RECOVERY') {
+        setPasswordRecovery(true);
+      } else if (event === 'SIGNED_OUT') {
+        hydrationSeqRef.current += 1;
+        setPasswordRecovery(false);
         setUser(null);
+        setDataError(null);
+        setHasLoadedData(false);
+        setState((prev) => ({ ...prev, ...emptyOperationalState() }));
       }
     });
 
@@ -363,107 +357,395 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
       listener.subscription.unsubscribe();
     };
-  }, [state.settings.founderName]);
+  }, []);
+
+  const hydrateFromSupabase = useCallback(async (activeUser: AuthUser | null) => {
+    if (!isSupabaseConfigured) return;
+    const reqId = ++hydrationSeqRef.current;
+    if (!activeUser) {
+      setDataError(null);
+      setDataLoading(false);
+      setHasLoadedData(true);
+      setState((prev) => ({ ...prev, ...emptyOperationalState() }));
+      return;
+    }
+
+    setDataLoading(true);
+    setDataError(null);
+
+    try {
+      if (activeUser.role === 'admin') {
+        const [
+          usersRes,
+          profilesRes,
+          batchesRes,
+          enrollRes,
+          attRes,
+          feesRes,
+          weightsRes,
+          inquiriesRes,
+        ] = await Promise.all([
+          usersService.list(),
+          studentsService.listProfiles(),
+          batchesService.list(),
+          enrollmentsService.listAll(),
+          attendanceService.listAll(),
+          feesService.listAll(),
+          weightsService.listAll(),
+          inquiriesService.listAll(),
+        ]);
+
+        const firstError =
+          usersRes.error ||
+          profilesRes.error ||
+          batchesRes.error ||
+          enrollRes.error ||
+          attRes.error ||
+          feesRes.error ||
+          weightsRes.error ||
+          inquiriesRes.error;
+
+        if (reqId !== hydrationSeqRef.current) return;
+
+        if (firstError) {
+          setDataError(toFriendlyError(firstError, 'Some studio records could not be loaded.'));
+        }
+
+        const userMap = new Map((usersRes.data ?? []).map((u) => [u.id, u]));
+        const enrollmentByStudent = new Map<string, string>();
+        for (const e of enrollRes.data ?? []) {
+          if (!enrollmentByStudent.has(e.student_id)) {
+            enrollmentByStudent.set(e.student_id, e.batch_id);
+          }
+        }
+
+        const mappedBatches: Batch[] = (batchesRes.data ?? []).map((b) => ({
+          id: b.id,
+          name: b.batch_name,
+          programId: b.class_type === 'personal' ? 'prog-personal' : 'prog-morning-group',
+          mode: b.class_type === 'personal' ? 'Personal' : 'Group',
+          days: Array.isArray(b.days_of_week) ? b.days_of_week : [],
+          startTime: formatTimeShort(b.start_time),
+          endTime: formatTimeShort(b.end_time),
+          capacity: b.class_type === 'personal' ? 1 : 12,
+          location: '',
+          notes: '',
+          active: true,
+        }));
+
+        const mappedStudents: Student[] = (profilesRes.data ?? []).map((p) => {
+          const usr = userMap.get(p.user_id);
+          return {
+            id: p.user_id,
+            fullName: p.full_name,
+            age: p.age,
+            email: usr?.email ?? '',
+            phone: p.phone_number,
+            dateOfBirth: '',
+            joinedDate: p.joined_date,
+            batchId: enrollmentByStudent.get(p.user_id) ?? '',
+            classType: p.class_type === 'personal' ? 'Personal' : 'Group',
+            status: usr ? (usr.is_active ? 'Active' : 'Inactive') : 'Active',
+            wellnessGoal: '',
+            healthNotes: '',
+            emergencyContact: [p.emergency_contact_name, p.emergency_contact_phone]
+              .filter(Boolean)
+              .join(' · '),
+            emergencyContactName: p.emergency_contact_name,
+            emergencyContactPhone: p.emergency_contact_phone,
+            monthlyFeeAmount: 0,
+            feeDueDay: isValidFeeDueDay(p.fee_due_day) ? p.fee_due_day : 5,
+          };
+        });
+
+        const mappedAttendance: AttendanceRecord[] = (attRes.data ?? []).map((a) => ({
+          id: a.id,
+          studentId: a.student_id,
+          batchId: a.batch_id,
+          date: a.date,
+          status: normalizeAttendanceStatus(a.status),
+          note: a.note ?? undefined,
+        }));
+
+        const mappedFees: FeeRecord[] = (feesRes.data ?? []).map((f) => {
+          const isAdmission = f.fee_category === 'admission';
+          return {
+            id: f.id,
+            studentId: f.student_id,
+            feeCategory: f.fee_category,
+            monthYear: f.month_year,
+            billingPeriod: isAdmission ? 'Admission Fee' : formatMonthYearLabel(f.month_year),
+            amount: Number(f.amount),
+            dueDate: f.due_date,
+            dueDateOverridden: Boolean(f.due_date_overridden),
+            paidDate: f.paid_on ?? undefined,
+            paymentMethod: f.payment_mode ?? undefined,
+            status: computeFeeStatus({
+              status: f.status === 'paid' ? 'Paid' : 'Pending',
+              dueDate: f.due_date,
+              paidDate: f.paid_on ?? undefined,
+            }),
+          };
+        });
+
+        const mappedWeights: WeightLog[] = (weightsRes.data ?? []).map((w) => ({
+          id: w.id,
+          studentId: w.student_id,
+          monthYear: w.month_year,
+          date: w.recorded_date,
+          weightKg: Number(w.weight_kg),
+        }));
+
+        const mappedInquiries: Inquiry[] = (inquiriesRes.data ?? []).map((i) => ({
+          id: i.id,
+          full_name: i.full_name,
+          age: i.age,
+          gender: i.gender ?? undefined,
+          phone_number: i.phone_number,
+          email: i.email ?? undefined,
+          emergency_contact_name: i.emergency_contact_name,
+          emergency_contact_phone: i.emergency_contact_phone,
+          preferred_class_type: i.preferred_class_type,
+          preferred_class_timing: i.preferred_class_timing,
+          previous_experience: i.previous_experience,
+          wellness_goals: i.wellness_goals ?? undefined,
+          additional_information: i.additional_information ?? undefined,
+          inquiry_status: i.inquiry_status,
+          created_at: i.created_at,
+          admin_notes: i.admin_notes ?? undefined,
+          student_account_created: i.student_account_created,
+        }));
+
+        setState((prev) => ({
+          ...prev,
+          batches: mappedBatches,
+          students: mappedStudents,
+          accounts: [],
+          attendance: mappedAttendance,
+          fees: mappedFees,
+          weightLogs: mappedWeights,
+          inquiries: mappedInquiries,
+        }));
+      } else {
+        // Student role: strictly RLS-scoped reads for own records only.
+        const [profilesRes, batchesRes, enrollRes, attRes, feesRes, weightsRes] =
+          await Promise.all([
+            studentsService.listProfiles(),
+            batchesService.list(),
+            enrollmentsService.listAll(),
+            attendanceService.listByStudent(activeUser.id),
+            feesService.listAll(),
+            weightsService.listByStudent(activeUser.id),
+          ]);
+
+        const firstError =
+          profilesRes.error ||
+          batchesRes.error ||
+          enrollRes.error ||
+          attRes.error ||
+          feesRes.error ||
+          weightsRes.error;
+
+        if (reqId !== hydrationSeqRef.current) return;
+
+        if (firstError) {
+          setDataError(toFriendlyError(firstError, 'Some student records could not be loaded.'));
+        }
+
+        const enrollmentByStudent = new Map<string, string>();
+        for (const e of enrollRes.data ?? []) {
+          if (!enrollmentByStudent.has(e.student_id)) {
+            enrollmentByStudent.set(e.student_id, e.batch_id);
+          }
+        }
+
+        const mappedBatches: Batch[] = (batchesRes.data ?? []).map((b) => ({
+          id: b.id,
+          name: b.batch_name,
+          programId: b.class_type === 'personal' ? 'prog-personal' : 'prog-morning-group',
+          mode: b.class_type === 'personal' ? 'Personal' : 'Group',
+          days: Array.isArray(b.days_of_week) ? b.days_of_week : [],
+          startTime: formatTimeShort(b.start_time),
+          endTime: formatTimeShort(b.end_time),
+          capacity: b.class_type === 'personal' ? 1 : 12,
+          location: '',
+          notes: '',
+          active: true,
+        }));
+
+        const mappedStudents: Student[] = (profilesRes.data ?? [])
+          .filter((p) => p.user_id === activeUser.id)
+          .map((p) => ({
+            id: p.user_id,
+            fullName: p.full_name,
+            age: p.age,
+            email: activeUser.email,
+            phone: p.phone_number,
+            dateOfBirth: '',
+            joinedDate: p.joined_date,
+            batchId: enrollmentByStudent.get(p.user_id) ?? '',
+            classType: p.class_type === 'personal' ? 'Personal' : 'Group',
+            status: 'Active',
+            wellnessGoal: '',
+            healthNotes: '',
+            emergencyContact: [p.emergency_contact_name, p.emergency_contact_phone]
+              .filter(Boolean)
+              .join(' · '),
+            emergencyContactName: p.emergency_contact_name,
+            emergencyContactPhone: p.emergency_contact_phone,
+            monthlyFeeAmount: 0,
+            feeDueDay: isValidFeeDueDay(p.fee_due_day) ? p.fee_due_day : 5,
+          }));
+
+        const mappedAttendance: AttendanceRecord[] = (attRes.data ?? []).map((a) => ({
+          id: a.id,
+          studentId: a.student_id,
+          batchId: a.batch_id,
+          date: a.date,
+          status: normalizeAttendanceStatus(a.status),
+          note: a.note ?? undefined,
+        }));
+
+        const mappedFees: FeeRecord[] = (feesRes.data ?? [])
+          .filter((f) => f.student_id === activeUser.id)
+          .map((f) => {
+            const isAdmission = f.fee_category === 'admission';
+            return {
+              id: f.id,
+              studentId: f.student_id,
+              feeCategory: f.fee_category,
+              monthYear: f.month_year,
+              billingPeriod: isAdmission ? 'Admission Fee' : formatMonthYearLabel(f.month_year),
+              amount: Number(f.amount),
+              dueDate: f.due_date,
+              dueDateOverridden: Boolean(f.due_date_overridden),
+              paidDate: f.paid_on ?? undefined,
+              paymentMethod: f.payment_mode ?? undefined,
+              status: computeFeeStatus({
+                status: f.status === 'paid' ? 'Paid' : 'Pending',
+                dueDate: f.due_date,
+                paidDate: f.paid_on ?? undefined,
+              }),
+            };
+          });
+
+        const mappedWeights: WeightLog[] = (weightsRes.data ?? []).map((w) => ({
+          id: w.id,
+          studentId: w.student_id,
+          monthYear: w.month_year,
+          date: w.recorded_date,
+          weightKg: Number(w.weight_kg),
+        }));
+
+        setState((prev) => ({
+          ...prev,
+          batches: mappedBatches,
+          students: mappedStudents,
+          accounts: [],
+          attendance: mappedAttendance,
+          fees: mappedFees,
+          weightLogs: mappedWeights,
+          inquiries: [],
+        }));
+
+        const ownProfile = mappedStudents[0];
+        if (ownProfile && activeUser.name !== ownProfile.fullName) {
+          setUser((prev) => (prev ? { ...prev, name: ownProfile.fullName } : prev));
+        }
+      }
+      if (reqId === hydrationSeqRef.current) {
+        setHasLoadedData(true);
+      }
+    } catch (err) {
+      if (reqId !== hydrationSeqRef.current) return;
+      if (isAuthExpiredError(err)) {
+        setDataError('Your session has expired. Please sign in again to continue.');
+      } else {
+        setDataError(toFriendlyError(err, 'Unable to load records from the studio database.'));
+      }
+      setHasLoadedData(true);
+    } finally {
+      if (reqId === hydrationSeqRef.current) {
+        setDataLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured || authLoading) return;
+    void hydrateFromSupabase(user);
+  }, [authLoading, user?.id, user?.role, hydrateFromSupabase]);
+
+  const refreshData = useCallback(async () => {
+    await hydrateFromSupabase(user);
+  }, [hydrateFromSupabase, user]);
 
   const currentStudent = useMemo(() => {
     if (!user || user.role !== 'student' || !user.studentId) return null;
     return state.students.find((s) => s.id === user.studentId) ?? null;
   }, [user, state.students]);
 
-  const login = useCallback(
-    (email: string, password: string) => {
-      const normalized = email.trim().toLowerCase();
-      const account = state.accounts.find(
-        (acc) => acc.email.toLowerCase() === normalized && acc.active
-      );
-      if (!account || account.password !== password) {
-        return { ok: false, error: 'Email or password does not match any active studio account.' };
+  const loginAsync = useCallback(
+    async (email: string, password: string) => {
+      if (!isSupabaseConfigured) {
+        return {
+          ok: false,
+          error: 'Authentication service is not configured. Contact the studio administrator.',
+        };
+      }
+      const res = await signInWithSupabase(email, password);
+      if (res.error || !res.data) {
+        return { ok: false, error: res.error ?? 'Invalid email or password.' };
       }
       const nextUser: AuthUser = {
-        id: account.id,
-        email: account.email,
-        name: account.name,
-        role: account.role,
-        studentId: account.studentId,
+        id: res.data.userId,
+        email: res.data.email,
+        name:
+          res.data.role === 'admin'
+            ? state.settings.founderName
+            : res.data.email.split('@')[0],
+        role: res.data.role,
+        studentId: res.data.role === 'student' ? res.data.userId : undefined,
       };
+      setPasswordRecovery(false);
       setUser(nextUser);
       return { ok: true, user: nextUser };
     },
-    [state.accounts]
-  );
-
-  const loginAsRolePreview = useCallback(
-    (role: 'admin' | 'student', studentId?: string) => {
-      const account =
-        role === 'admin'
-          ? state.accounts.find((a) => a.role === 'admin' && a.active)
-          : state.accounts.find(
-              (a) => a.role === 'student' && a.active && (studentId ? a.studentId === studentId : true)
-            );
-      if (!account) return null;
-      const nextUser: AuthUser = {
-        id: account.id,
-        email: account.email,
-        name: account.name,
-        role: account.role,
-        studentId: account.studentId,
-      };
-      setUser(nextUser);
-      return nextUser;
-    },
-    [state.accounts]
-  );
-
-  const loginAsync = useCallback(
-    async (email: string, password: string) => {
-      if (isSupabaseConfigured) {
-        const res = await signInWithSupabase(email, password);
-        if (res.error || !res.data) {
-          return { ok: false, error: res.error ?? 'Invalid email or password.' };
-        }
-        const matchedStudent = state.students.find(
-          (s) => s.email.toLowerCase() === res.data!.email.toLowerCase()
-        );
-        const nextUser: AuthUser = {
-          id: res.data.userId,
-          email: res.data.email,
-          name:
-            res.data.role === 'admin'
-              ? state.settings.founderName
-              : matchedStudent?.fullName ?? res.data.email.split('@')[0],
-          role: res.data.role,
-          studentId: res.data.role === 'student' ? matchedStudent?.id ?? res.data.userId : undefined,
-        };
-        setUser(nextUser);
-        return { ok: true, user: nextUser };
-      }
-
-      return login(email, password);
-    },
-    [login, state.settings.founderName, state.students]
+    [state.settings.founderName]
   );
 
   const requestPasswordResetAsync = useCallback(async (email: string) => {
-    if (isSupabaseConfigured) {
-      const res = await requestPasswordReset(email);
-      if (res.error) return { ok: false, error: res.error };
-      return {
-        ok: true,
-        message: 'If an active studio account matches that email, password reset instructions have been sent.',
-      };
-    }
+    const res = await requestPasswordReset(email);
+    if (res.error) return { ok: false, error: res.error };
     return {
       ok: true,
-      message:
-        'Password reset emails are enabled once Supabase is connected. In local preview mode, contact the studio administrator to reset your password.',
+      message: 'If an active studio account matches that email, password reset instructions have been sent.',
     };
   }, []);
 
+  const completePasswordResetAsync = useCallback(async (newPassword: string) => {
+    const res = await updatePasswordWithSupabase(newPassword);
+    if (res.error) return { ok: false, error: res.error };
+    setPasswordRecovery(false);
+    if (isSupabaseConfigured) {
+      await signOutFromSupabase();
+    }
+    setUser(null);
+    setDataError(null);
+    setState((prev) => ({ ...prev, ...emptyOperationalState() }));
+    return { ok: true };
+  }, []);
+
   const logout = useCallback(() => {
+    hydrationSeqRef.current += 1;
+    setPasswordRecovery(false);
+    setUser(null);
+    setDataError(null);
+    setHasLoadedData(!isSupabaseConfigured);
+    setState((prev) => ({ ...prev, ...emptyOperationalState() }));
     if (isSupabaseConfigured) {
       void signOutFromSupabase();
     }
-    setUser(null);
   }, []);
 
   const updateSettings = useCallback((patch: Partial<StudioSettings>) => {
@@ -515,6 +797,25 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     setState((prev) => ({
       ...prev,
       testimonials: prev.testimonials.filter((t) => t.id !== id),
+    }));
+  }, []);
+
+  const addGalleryItem = useCallback((item: Omit<WebsiteGalleryItem, 'id'>) => {
+    const next: WebsiteGalleryItem = { ...item, id: createId('gal') };
+    setState((prev) => ({ ...prev, galleryItems: [next, ...prev.galleryItems] }));
+  }, []);
+
+  const updateGalleryItem = useCallback((id: string, patch: Partial<WebsiteGalleryItem>) => {
+    setState((prev) => ({
+      ...prev,
+      galleryItems: prev.galleryItems.map((g) => (g.id === id ? { ...g, ...patch } : g)),
+    }));
+  }, []);
+
+  const deleteGalleryItem = useCallback((id: string) => {
+    setState((prev) => ({
+      ...prev,
+      galleryItems: prev.galleryItems.filter((g) => g.id !== id),
     }));
   }, []);
 
@@ -1100,11 +1401,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     setState((prev) => ({ ...prev, inquiries: prev.inquiries.filter((inq) => inq.id !== id) }));
   }, []);
 
-  const resetDemoData = useCallback(() => {
-    const fresh = defaultState();
-    setState(fresh);
-  }, []);
-
   // Derive Pending / Overdue dynamically from each fee record's own stored dueDate.
   const effectiveFees = useMemo(
     () =>
@@ -1121,12 +1417,16 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       fees: effectiveFees,
       user,
       authLoading,
+      dataLoading,
+      hasLoadedData,
+      dataError,
       isLiveAuth: isSupabaseConfigured,
+      passwordRecovery,
       currentStudent,
-      login,
+      refreshData,
       loginAsync,
       requestPasswordResetAsync,
-      loginAsRolePreview,
+      completePasswordResetAsync,
       logout,
       updateSettings,
       updateProgram,
@@ -1136,6 +1436,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       addTestimonial,
       updateTestimonial,
       deleteTestimonial,
+      addGalleryItem,
+      updateGalleryItem,
+      deleteGalleryItem,
       createStudent,
       updateStudent,
       setStudentActiveStatus,
@@ -1156,18 +1459,21 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       submitInquiry,
       updateInquiry,
       deleteInquiry,
-      resetDemoData,
     }),
     [
       state,
       effectiveFees,
       user,
       authLoading,
+      dataLoading,
+      hasLoadedData,
+      dataError,
+      passwordRecovery,
       currentStudent,
-      login,
+      refreshData,
       loginAsync,
       requestPasswordResetAsync,
-      loginAsRolePreview,
+      completePasswordResetAsync,
       logout,
       updateSettings,
       updateProgram,
@@ -1177,6 +1483,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       addTestimonial,
       updateTestimonial,
       deleteTestimonial,
+      addGalleryItem,
+      updateGalleryItem,
+      deleteGalleryItem,
       createStudent,
       updateStudent,
       setStudentActiveStatus,
@@ -1197,7 +1506,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       submitInquiry,
       updateInquiry,
       deleteInquiry,
-      resetDemoData,
     ]
   );
 

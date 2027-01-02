@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Flower2 } from 'lucide-react';
 import { cn } from '../../lib/format';
 
@@ -18,6 +18,12 @@ export function SafeImage({
   loading = 'lazy',
 }: SafeImageProps) {
   const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+    setLoaded(false);
+  }, [src]);
 
   if (failed || !src) {
     return (
@@ -40,9 +46,15 @@ export function SafeImage({
       src={src}
       alt={alt}
       loading={loading}
+      decoding="async"
       referrerPolicy="no-referrer"
+      onLoad={() => setLoaded(true)}
       onError={() => setFailed(true)}
-      className={cn('block object-cover', className)}
+      className={cn(
+        'block object-cover transition-opacity duration-300',
+        loaded ? 'opacity-100' : 'opacity-90',
+        className
+      )}
     />
   );
 }

@@ -13,6 +13,7 @@ import type { WeightLog } from '../../types';
 interface WeightTrendChartProps {
   logs: WeightLog[];
   heightClass?: string;
+  loading?: boolean;
 }
 
 export function getWeightMonthYear(log: WeightLog): string {
@@ -54,7 +55,29 @@ export function computeWeightSummary(logs: WeightLog[]) {
  * Neutral, informative Recharts line chart for monthly weight history.
  * Intentionally avoids judgmental colors or medical claims.
  */
-export function WeightTrendChart({ logs, heightClass = 'h-72' }: WeightTrendChartProps) {
+export function WeightTrendChart({
+  logs,
+  heightClass = 'h-72',
+  loading = false,
+}: WeightTrendChartProps) {
+  if (loading) {
+    return (
+      <div
+        className={`${heightClass} w-full rounded-sm border border-[#EAE4D7] bg-[#FAF8F3] p-5 flex flex-col justify-end gap-3 animate-pulse`}
+        aria-busy="true"
+        aria-label="Loading weight chart"
+      >
+        <div className="flex items-end gap-4 h-full">
+          <div className="h-1/3 flex-1 rounded-sm bg-[#EAE4D7]" />
+          <div className="h-1/2 flex-1 rounded-sm bg-[#E3DDD0]" />
+          <div className="h-2/5 flex-1 rounded-sm bg-[#EAE4D7]" />
+          <div className="h-3/4 flex-1 rounded-sm bg-[#E3DDD0]" />
+        </div>
+        <div className="h-2 w-full rounded-sm bg-[#E3DDD0]" />
+      </div>
+    );
+  }
+
   const sorted = [...logs].sort((a, b) =>
     getWeightMonthYear(a).localeCompare(getWeightMonthYear(b))
   );
@@ -77,7 +100,7 @@ export function WeightTrendChart({ logs, heightClass = 'h-72' }: WeightTrendChar
   }
 
   return (
-    <div className={`${heightClass} w-full`}>
+    <div className={`${heightClass} w-full min-w-0`}>
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={data} margin={{ top: 10, right: 16, left: -8, bottom: 0 }}>
           <CartesianGrid strokeDasharray="3 3" stroke="#EAE4D7" vertical={false} />

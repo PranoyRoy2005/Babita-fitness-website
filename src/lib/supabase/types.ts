@@ -13,6 +13,7 @@ export type DbUser = {
   role: DbUserRole;
   is_active: boolean;
   created_at: string;
+  updated_at?: string;
 };
 
 export type DbStudentProfile = {
@@ -26,6 +27,7 @@ export type DbStudentProfile = {
   fee_due_day: number; // 1–31 individual monthly deadline
   joined_date: string;
   created_at: string;
+  updated_at?: string;
 };
 
 export type DbBatch = {
@@ -36,6 +38,7 @@ export type DbBatch = {
   end_time: string;
   days_of_week: string[];
   created_at: string;
+  updated_at?: string;
 };
 
 export type DbBatchEnrollment = {
@@ -53,6 +56,7 @@ export type DbAttendance = {
   status: DbAttendanceStatus;
   note: string | null;
   created_at: string;
+  updated_at?: string;
 };
 
 export type DbFee = {
@@ -67,6 +71,7 @@ export type DbFee = {
   paid_on: string | null;
   payment_mode: DbPaymentMode | null;
   created_at: string;
+  updated_at?: string;
 };
 
 export type DbMonthlyWeight = {
@@ -76,6 +81,7 @@ export type DbMonthlyWeight = {
   weight_kg: number;
   recorded_date: string;
   created_at: string;
+  updated_at?: string;
 };
 
 export type DbCoachingInquiry = {
@@ -96,6 +102,7 @@ export type DbCoachingInquiry = {
   admin_notes: string | null;
   student_account_created: boolean;
   created_at: string;
+  updated_at?: string;
 };
 
 export interface DbResult<T> {

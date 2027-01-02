@@ -2,9 +2,8 @@ import { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowRight, Check } from 'lucide-react';
 import { useData } from '../../store/DataContext';
-import { STUDIO_IMAGES } from '../../lib/images';
 import { formatCurrency } from '../../lib/format';
-import { SafeImage } from '../../components/ui/SafeImage';
+import { ProgramVisualPanel } from '../../components/brand/BrandEmblems';
 
 const FILTERS = ['All', 'Personal Coaching', 'Group Class', 'Restorative'] as const;
 
@@ -25,7 +24,7 @@ export function ProgramsPage() {
   }, [filter, programs]);
 
   return (
-    <div className="mx-auto max-w-7xl px-6 py-14 lg:px-10 lg:py-20">
+    <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 sm:py-14 lg:px-10 lg:py-20">
       <div className="flex flex-col gap-6 border-b border-[#E3DDD0] pb-8 lg:flex-row lg:items-end lg:justify-between">
         <div className="max-w-2xl">
           <p className="text-xs font-medium tracking-wide text-[#5F7A61]">Yoga Programs</p>
@@ -33,12 +32,12 @@ export function ProgramsPage() {
             Personal &amp; group yoga coaching
           </h1>
           <p className="mt-3 text-[15px] leading-relaxed text-[#4F5D53]">
-            Program details, timings, and fees remain fully editable inside Admin Settings. Contact
-            the studio directly for current availability and pricing.
+            Choose between one-to-one personal yoga coaching and structured group sessions. Contact
+            the studio directly for current batch availability and enrollment details.
           </p>
         </div>
 
-        <div className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1">
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1 w-fit max-w-full">
           {FILTERS.map((item) => (
             <button
               key={item}
@@ -69,12 +68,7 @@ export function ProgramsPage() {
               className="grid grid-cols-1 overflow-hidden rounded-sm border border-[#E3DDD0] bg-[#FDFCF9] lg:grid-cols-12"
             >
               <div className="lg:col-span-5">
-                <SafeImage
-                  src={STUDIO_IMAGES[program.imageKey]}
-                  alt={program.name}
-                  fallbackTitle={program.name}
-                  className="h-full min-h-[260px] w-full object-cover object-top"
-                />
+                <ProgramVisualPanel category={program.category} label={program.name} />
               </div>
 
               <div className="flex flex-col justify-between p-7 lg:col-span-7 lg:p-9">

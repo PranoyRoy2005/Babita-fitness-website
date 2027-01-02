@@ -190,7 +190,7 @@ export function ApplyPage() {
   };
 
   return (
-    <div className="mx-auto max-w-7xl px-6 py-14 lg:px-10 lg:py-20">
+    <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 sm:py-14 lg:px-10 lg:py-20">
       <div className="grid grid-cols-1 gap-12 lg:grid-cols-12">
         <div className="lg:col-span-4 space-y-6">
           <p className="text-xs font-medium tracking-wide text-[#5F7A61]">Admission Application</p>
@@ -325,14 +325,14 @@ export function ApplyPage() {
                       label="Phone Number"
                       type="tel"
                       required
-                      placeholder="+91 98000 00000"
+                      placeholder="Enter phone number"
                       error={errors.phone_number?.message}
                       {...register('phone_number')}
                     />
                     <Input
                       label="Email Address (optional)"
                       type="email"
-                      placeholder="you@example.com"
+                      placeholder="Enter your email address"
                       error={errors.email?.message}
                       {...register('email')}
                     />
@@ -356,7 +356,7 @@ export function ApplyPage() {
                       label="Emergency Contact Number"
                       type="tel"
                       required
-                      placeholder="+91 98000 00000"
+                      placeholder="Enter contact number"
                       error={errors.emergency_contact_phone?.message}
                       {...register('emergency_contact_phone')}
                     />

@@ -63,6 +63,7 @@ export function AdminFees() {
     students,
     settings,
     isLiveAuth,
+    refreshData,
     createFeeRecord,
     overrideFeeDueDate,
     markFeePaid,
@@ -317,7 +318,7 @@ export function AdminFees() {
     }
   };
 
-  const handleCreateSubmit = (e: React.FormEvent) => {
+  const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedStudent) {
       notify('Select a student', 'Choose a student before creating a fee record.', 'error');
@@ -341,15 +342,45 @@ export function AdminFees() {
       return;
     }
 
+    const targetMonthYear = feeCategory === 'admission' ? todayISO().slice(0, 7) : monthYear;
+    const dueDateOverride =
+      feeCategory === 'admission' ? todayISO() : useOverride ? overrideDate : undefined;
+
+    if (isLiveAuth) {
+      const apiRes = await feesService.create({
+        student_id: selectedStudent.id,
+        fee_category: feeCategory,
+        month_year: targetMonthYear,
+        amount: numericAmount,
+        due_date: dueDateOverride,
+        due_date_overridden: feeCategory === 'monthly' && Boolean(useOverride),
+        status: status === 'Paid' ? 'paid' : 'pending',
+        paid_on: status === 'Paid' ? paidDate : null,
+        payment_mode: status === 'Paid' ? paymentMethod : null,
+      });
+      if (apiRes.error || !apiRes.data) {
+        notify('Could not create fee record', apiRes.error ?? 'Save failed.', 'error');
+        return;
+      }
+      await refreshData();
+      notify(
+        'Fee record added',
+        feeCategory === 'admission'
+          ? `Admission fee created for ${selectedStudent.fullName}.`
+          : `${formatMonthYearLabel(monthYear)} due ${formatDate(apiRes.data.due_date)} created for ${selectedStudent.fullName}.`
+      );
+      setCreateOpen(false);
+      return;
+    }
+
     const res = createFeeRecord({
       studentId: selectedStudent.id,
       feeCategory,
-      monthYear: feeCategory === 'admission' ? todayISO().slice(0, 7) : monthYear,
+      monthYear: targetMonthYear,
       billingPeriod:
         feeCategory === 'admission' ? 'Admission Fee' : formatMonthYearLabel(monthYear),
       amount: numericAmount,
-      dueDateOverride:
-        feeCategory === 'admission' ? todayISO() : useOverride ? overrideDate : undefined,
+      dueDateOverride,
       status,
       paidDate: status === 'Paid' ? paidDate : undefined,
       paymentMethod: status === 'Paid' ? paymentMethod : undefined,
@@ -390,14 +421,15 @@ export function AdminFees() {
           notify('Payment update failed', res.error, 'error');
           return;
         }
+        await refreshData();
+      } else {
+        markFeePaid(payTarget.id, {
+          amountReceived: numericReceived,
+          paymentMethod: payMethod,
+          paidDate: payDate,
+          notes: payNote.trim() || undefined,
+        });
       }
-
-      markFeePaid(payTarget.id, {
-        amountReceived: numericReceived,
-        paymentMethod: payMethod,
-        paidDate: payDate,
-        notes: payNote.trim() || undefined,
-      });
 
       notify(
         'Payment verified & saved',
@@ -409,16 +441,29 @@ export function AdminFees() {
     }
   };
 
-  const handleSaveDueDateOverride = () => {
+  const handleSaveDueDateOverride = async () => {
     if (!dueEditTarget) return;
+    if (dueEditTarget.status === 'Paid') {
+      notify('Locked record', 'Settled payment records cannot be modified.', 'error');
+      return;
+    }
     if (!isValidISODate(dueEditValue)) {
       notify('Invalid date', 'Please enter a valid calendar due date.', 'error');
       return;
     }
-    const res = overrideFeeDueDate(dueEditTarget.id, dueEditValue);
-    if (!res.ok) {
-      notify('Could not update due date', res.error, 'error');
-      return;
+    if (isLiveAuth) {
+      const apiRes = await feesService.overrideDueDate(dueEditTarget.id, dueEditValue);
+      if (apiRes.error) {
+        notify('Could not update due date', apiRes.error, 'error');
+        return;
+      }
+      await refreshData();
+    } else {
+      const res = overrideFeeDueDate(dueEditTarget.id, dueEditValue);
+      if (!res.ok) {
+        notify('Could not update due date', res.error, 'error');
+        return;
+      }
     }
     notify(
       'Due date updated',
@@ -526,7 +571,7 @@ export function AdminFees() {
       </div>
 
       {/* View Tabs */}
-      <div className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1 w-fit">
+      <div className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1 w-fit max-w-full">
         {(
           [
             { id: 'ledger', label: 'Fee Ledger', icon: LayoutList },
@@ -616,8 +661,12 @@ export function AdminFees() {
 
           {filtered.length === 0 ? (
             <EmptyState
-              title="No matching fee records"
-              description="Try another search query or filter, or add a new fee record."
+              title={fees.length === 0 ? 'No payment records available.' : 'No matching fee records'}
+              description={
+                fees.length === 0
+                  ? 'Admission and monthly fee records will appear here once created.'
+                  : 'Try another search query or filter, or add a new fee record.'
+              }
               actionLabel="Add Monthly Fee"
               onAction={() => openCreate(undefined, 'monthly')}
             />
@@ -728,16 +777,20 @@ export function AdminFees() {
                                   >
                                     Record Payment
                                   </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeleteTarget(fee)}
+                                    className="inline-flex h-8 w-8 items-center justify-center rounded-sm text-[#8F2D27] hover:bg-[#F4E3E1] cursor-pointer"
+                                    aria-label="Delete unpaid fee record"
+                                    title="Delete unpaid record"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
                                 </>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => setDeleteTarget(fee)}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-sm text-[#8F2D27] hover:bg-[#F4E3E1] cursor-pointer"
-                                aria-label="Delete fee record"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                              {fee.status === 'Paid' && (
+                                <span className="text-xs text-[#6B776E]">Settled</span>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -759,6 +812,12 @@ export function AdminFees() {
 
       {/* TAB 2: STUDENT-WISE BALANCES */}
       {tab === 'balances' && (
+        studentBalances.length === 0 ? (
+          <EmptyState
+            title="No student information available yet."
+            description="Student balances will appear once student profiles are added."
+          />
+        ) : (
         <Card padding="none">
           <div className="border-b border-[#EAE4D7] px-6 py-4">
             <h2 className="font-serif text-xl font-medium text-[#163324]">
@@ -850,6 +909,7 @@ export function AdminFees() {
             </table>
           </div>
         </Card>
+        )
       )}
 
       {/* TAB 3: DETAILED PAYMENT HISTORY (8.5) */}
@@ -952,10 +1012,18 @@ export function AdminFees() {
 
           {historyFiltered.length === 0 ? (
             <EmptyState
-              title="No payment history matches these filters"
-              description="Reset or broaden your filters to inspect other fee transactions."
-              actionLabel="Reset Filters"
-              onAction={clearHistoryFilters}
+              title={
+                fees.length === 0
+                  ? 'No payment records available.'
+                  : 'No payment history matches these filters'
+              }
+              description={
+                fees.length === 0
+                  ? 'Verified payments and invoices will appear here once recorded.'
+                  : 'Reset or broaden your filters to inspect other fee transactions.'
+              }
+              actionLabel={fees.length === 0 ? undefined : 'Reset Filters'}
+              onAction={fees.length === 0 ? undefined : clearHistoryFilters}
             />
           ) : (
             <Card padding="none">
@@ -1285,10 +1353,21 @@ export function AdminFees() {
         detail="This action cannot be undone and will adjust the student's tuition ledger totals."
         confirmLabel="Delete Record"
         onConfirm={() => {
-          if (deleteTarget) {
-            deleteFeeRecord(deleteTarget.id);
-            notify('Fee record deleted', `${deleteTarget.billingPeriod} removed.`);
-          }
+          if (!deleteTarget) return;
+          const target = deleteTarget;
+          void (async () => {
+            if (isLiveAuth) {
+              const res = await feesService.deletePending(target.id);
+              if (res.error) {
+                notify('Could not delete record', res.error, 'error');
+                return;
+              }
+              await refreshData();
+            } else {
+              deleteFeeRecord(target.id);
+            }
+            notify('Fee record deleted', `${target.billingPeriod} removed.`);
+          })();
         }}
       />
     </div>

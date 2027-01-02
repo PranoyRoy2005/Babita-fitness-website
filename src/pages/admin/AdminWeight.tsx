@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { useData } from '../../store/DataContext';
 import type { WeightLog } from '../../types';
@@ -19,11 +19,26 @@ import { EmptyState } from '../../components/ui/States';
 import { useToast } from '../../components/ui/Toast';
 
 export function AdminWeight() {
-  const { students, weightLogs, isLiveAuth, addWeightLog, updateWeightLog, deleteWeightLog } =
-    useData();
+  const {
+    students,
+    weightLogs,
+    isLiveAuth,
+    refreshData,
+    addWeightLog,
+    updateWeightLog,
+    deleteWeightLog,
+  } = useData();
   const { notify } = useToast();
 
   const [selectedStudentId, setSelectedStudentId] = useState(students[0]?.id ?? '');
+
+  useEffect(() => {
+    if (!selectedStudentId && students.length > 0) {
+      setSelectedStudentId(students[0].id);
+    } else if (selectedStudentId && !students.some((s) => s.id === selectedStudentId)) {
+      setSelectedStudentId(students[0]?.id ?? '');
+    }
+  }, [students, selectedStudentId]);
   const [monthYear, setMonthYear] = useState(getCurrentMonthYear());
   const [recordedDate, setRecordedDate] = useState(todayISO());
   const [weightInput, setWeightInput] = useState('');
@@ -95,19 +110,20 @@ export function AdminWeight() {
           notify('Could not save reading', res.error, 'error');
           return;
         }
-      }
+        await refreshData();
+      } else {
+        const result = addWeightLog({
+          studentId: selectedStudentId,
+          monthYear,
+          date: recordedDate,
+          weightKg: Number(val.toFixed(1)),
+          notes: notes.trim() || undefined,
+        });
 
-      const result = addWeightLog({
-        studentId: selectedStudentId,
-        monthYear,
-        date: recordedDate,
-        weightKg: Number(val.toFixed(1)),
-        notes: notes.trim() || undefined,
-      });
-
-      if (!result.ok) {
-        notify('Duplicate record prevented', result.error, 'error');
-        return;
+        if (!result.ok) {
+          notify('Duplicate record prevented', result.error, 'error');
+          return;
+        }
       }
 
       setWeightInput('');
@@ -151,17 +167,18 @@ export function AdminWeight() {
         notify('Update failed', apiRes.error, 'error');
         return;
       }
-    }
-
-    const res = updateWeightLog(editing.id, {
-      monthYear: editMonthYear,
-      date: editDate,
-      weightKg: Number(val.toFixed(1)),
-      notes: editNotes.trim() || undefined,
-    });
-    if (!res.ok) {
-      notify('Could not update record', res.error, 'error');
-      return;
+      await refreshData();
+    } else {
+      const res = updateWeightLog(editing.id, {
+        monthYear: editMonthYear,
+        date: editDate,
+        weightKg: Number(val.toFixed(1)),
+        notes: editNotes.trim() || undefined,
+      });
+      if (!res.ok) {
+        notify('Could not update record', res.error, 'error');
+        return;
+      }
     }
     notify(
       'Weight record updated',
@@ -178,8 +195,10 @@ export function AdminWeight() {
         notify('Delete failed', apiRes.error, 'error');
         return;
       }
+      await refreshData();
+    } else {
+      deleteWeightLog(deleteTarget.id);
     }
-    deleteWeightLog(deleteTarget.id);
     notify(
       'Reading removed',
       `Deleted entry for ${formatMonthYearLabel(getWeightMonthYear(deleteTarget))}.`
@@ -341,7 +360,7 @@ export function AdminWeight() {
       {/* History Table */}
       {summary.sorted.length === 0 ? (
         <EmptyState
-          title="No monthly weight records yet"
+          title="No monthly weight records available."
           description="Use the form above to record this student's first monthly reading."
         />
       ) : (

@@ -14,6 +14,10 @@ import {
   computeWeightSummary,
   getWeightMonthYear,
 } from '../../components/weight/WeightTrendChart';
+import {
+  AttendanceLegend,
+  StudentDailyStrip,
+} from '../../components/attendance/PerDayAttendance';
 import { Card, CardDescription, CardHeader, CardTitle } from '../../components/ui/Card';
 import { EmptyState } from '../../components/ui/States';
 import { StatusText, feeStatusTone } from '../../components/ui/StatusText';
@@ -63,6 +67,7 @@ export function StudentDashboard() {
     const weightSummary = computeWeightSummary(myWeights);
 
     return {
+      myAttendance,
       attendanceSummary,
       myFees,
       currentMonthlyFee,
@@ -74,7 +79,7 @@ export function StudentDashboard() {
   if (!currentStudent || !stats) {
     return (
       <EmptyState
-        title="Student profile unavailable"
+        title="No student information available yet."
         description="Please contact the studio administrator to link your account."
       />
     );
@@ -117,7 +122,7 @@ export function StudentDashboard() {
             <h1 className="font-serif text-3xl font-medium text-[#163324]">
               Welcome, {currentStudent.fullName}
             </h1>
-            <p className="mt-1 text-sm text-[#5D6B61]">
+            <p className="mt-1 text-sm text-[#5D6B61] break-words">
               {currentStudent.email} · {currentStudent.phone} · Joined{' '}
               {formatDate(currentStudent.joinedDate)}
             </p>
@@ -156,11 +161,14 @@ export function StudentDashboard() {
         <Card padding="md">
           <p className="text-xs text-[#5D6B61]">Attendance Summary</p>
           <p className="mt-2 font-mono text-2xl font-medium text-[#163324] tabular-nums">
-            {stats.attendanceSummary.percentage}%
+            {stats.attendanceSummary.effectiveDenominator > 0
+              ? `${stats.attendanceSummary.percentage}%`
+              : '—'}
           </p>
           <p className="mt-1 text-xs text-[#6B776E] tabular-nums">
-            {stats.attendanceSummary.present} P · {stats.attendanceSummary.absent} A ·{' '}
-            {stats.attendanceSummary.trainerOff} Off
+            {stats.myAttendance.length > 0
+              ? `${stats.attendanceSummary.present} P · ${stats.attendanceSummary.absent} A · ${stats.attendanceSummary.trainerOff} Off`
+              : 'No attendance records'}
           </p>
         </Card>
 
@@ -224,6 +232,41 @@ export function StudentDashboard() {
         </Card>
       </div>
 
+      {/* Per-Day Attendance Visual Strip (Last 14 Days) */}
+      <Card padding="md">
+        <CardHeader>
+          <div>
+            <CardTitle>My Day-by-Day Attendance (Last 14 Days)</CardTitle>
+            <CardDescription>
+              Tap any day to see whether you were marked Present, Absent, or Trainer Off.
+            </CardDescription>
+          </div>
+          <Link
+            to="/student/attendance"
+            className="text-xs font-medium text-[#1B3B2B] hover:underline whitespace-nowrap"
+          >
+            Full monthly calendar
+          </Link>
+        </CardHeader>
+        {stats.myAttendance.length === 0 ? (
+          <div className="mt-4">
+            <EmptyState
+              title="No attendance records have been recorded."
+              description="Your daily attendance strip will appear once your instructor marks sessions."
+            />
+          </div>
+        ) : (
+          <div className="mt-3 space-y-3">
+            <AttendanceLegend compact />
+            <StudentDailyStrip
+              records={stats.myAttendance}
+              batches={batches}
+              recentDays={14}
+            />
+          </div>
+        )}
+      </Card>
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <Card padding="md" className="lg:col-span-7">
           <CardHeader>
@@ -259,7 +302,9 @@ export function StudentDashboard() {
             </Link>
           </CardHeader>
           {stats.myFees.length === 0 ? (
-            <p className="py-10 text-center text-sm text-[#6B776E]">No fee records yet.</p>
+            <p className="py-10 text-center text-sm text-[#6B776E]">
+              No payment records available.
+            </p>
           ) : (
             <div className="mt-3 divide-y divide-[#EFEAE0]">
               {[...stats.myFees]

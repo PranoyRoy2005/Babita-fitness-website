@@ -7,8 +7,10 @@ import {
   Copy,
   Check,
   Eye,
+  EyeOff,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
@@ -20,7 +22,7 @@ import type { Student } from '../../types';
 import { formatCurrency, formatDate, todayISO } from '../../lib/format';
 import { formatOrdinalDay, isValidFeeDueDay } from '../../lib/fees';
 import { computeAttendanceSummary } from '../../lib/attendance';
-import { studentsService } from '../../lib/supabase/services';
+import { enrollmentsService, studentsService } from '../../lib/supabase/services';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Input, Select, Textarea } from '../../components/ui/Input';
@@ -59,7 +61,7 @@ const studentSchema = z.object({
   status: z.enum(['Active', 'Paused', 'Inactive']),
   admissionFeeAmount: z.string().optional(),
   admissionFeeStatus: z.enum(['Pending', 'Paid']),
-  admissionPaymentMethod: z.enum(['UPI', 'Cash', 'Bank Transfer', 'Card']),
+  admissionPaymentMethod: z.enum(['UPI', 'Cash', 'Bank Transfer']),
   monthlyFeeAmount: z.string().min(1, 'Monthly fee is required'),
   feeDueDay: z
     .string()
@@ -118,6 +120,7 @@ export function AdminStudents() {
     weightLogs,
     settings,
     isLiveAuth,
+    refreshData,
     createStudent,
     updateStudent,
     setStudentActiveStatus,
@@ -144,6 +147,16 @@ export function AdminStudents() {
   } | null>(null);
   const [handoff, setHandoff] = useState<LoginHandoff | null>(null);
   const [copiedHandoff, setCopiedHandoff] = useState(false);
+  const [showPortalPassword, setShowPortalPassword] = useState(false);
+
+  const generateTempPassword = () => {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789!@#$';
+    const bytes = new Uint8Array(12);
+    crypto.getRandomValues(bytes);
+    const next = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+    setValue('portalPassword', next, { shouldValidate: true });
+    setShowPortalPassword(true);
+  };
 
   const {
     register,
@@ -229,6 +242,7 @@ export function AdminStudents() {
       healthNotes: '',
       portalPassword: '',
     });
+    setShowPortalPassword(false);
     setModalOpen(true);
   };
 
@@ -299,6 +313,78 @@ export function AdminStudents() {
 
     if (editing) {
       const dueDayChanged = editing.feeDueDay !== parsedDueDay;
+      if (isLiveAuth) {
+        setSubmitting(true);
+        try {
+          const profileRes = await studentsService.updateProfile(editing.id, {
+            full_name: values.fullName.trim(),
+            age: parsedAge ?? editing.age ?? 25,
+            phone_number: values.phone.trim(),
+            emergency_contact_name: values.emergencyContactName.trim(),
+            emergency_contact_phone: values.emergencyContactPhone.trim(),
+            class_type: values.classType === 'Personal' ? 'personal' : 'group',
+            joined_date: values.joinedDate,
+            fee_due_day: parsedDueDay,
+          });
+          if (profileRes.error) {
+            notify('Update failed', profileRes.error, 'error');
+            return;
+          }
+          if (values.batchId !== editing.batchId) {
+            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+              values.batchId ?? ''
+            );
+            const enrollRes = await enrollmentsService.replaceStudentBatch(
+              editing.id,
+              isUuid ? values.batchId : null
+            );
+            if (enrollRes.error) {
+              notify('Batch update failed', enrollRes.error, 'error');
+              return;
+            }
+          }
+          const nextActive = values.status !== 'Inactive';
+          if (nextActive !== (editing.status !== 'Inactive')) {
+            const statusRes = await studentsService.setActiveStatus(editing.id, nextActive);
+            if (statusRes.error) {
+              notify('Status update failed', statusRes.error, 'error');
+              return;
+            }
+          }
+          await refreshData();
+          if (viewing && viewing.id === editing.id) {
+            setViewing((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    fullName: values.fullName.trim(),
+                    age: parsedAge,
+                    phone: values.phone.trim(),
+                    joinedDate: values.joinedDate,
+                    classType: values.classType,
+                    batchId: values.batchId,
+                    status: values.status,
+                    emergencyContact: combinedEmergency,
+                    emergencyContactName: values.emergencyContactName.trim(),
+                    emergencyContactPhone: values.emergencyContactPhone.trim(),
+                    feeDueDay: parsedDueDay,
+                  }
+                : null
+            );
+          }
+          notify(
+            'Student updated',
+            dueDayChanged
+              ? `${values.fullName}'s new due day (${formatOrdinalDay(parsedDueDay)}) will apply to future fee records only.`
+              : `${values.fullName}'s profile and batch assignment have been saved.`
+          );
+          setModalOpen(false);
+        } finally {
+          setSubmitting(false);
+        }
+        return;
+      }
+
       updateStudent(editing.id, {
         fullName: values.fullName.trim(),
         age: parsedAge,
@@ -366,10 +452,9 @@ export function AdminStudents() {
       const assignedBatch = batches.find((b) => b.id === values.batchId);
 
       if (isLiveAuth) {
-        const dbPaymentMode =
-          values.admissionPaymentMethod === 'Card'
-            ? 'Bank Transfer'
-            : values.admissionPaymentMethod;
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+          values.batchId ?? ''
+        );
         const serverRes = await studentsService.createViaAdminApi({
           email: values.email.trim().toLowerCase(),
           password: values.portalPassword,
@@ -381,17 +466,40 @@ export function AdminStudents() {
           class_type: values.classType === 'Personal' ? 'personal' : 'group',
           joined_date: values.joinedDate,
           fee_due_day: parsedDueDay,
-          batch_id: values.batchId || undefined,
+          batch_id: isUuid ? values.batchId : undefined,
           admission_fee_amount: parsedAdmissionFee > 0 ? parsedAdmissionFee : undefined,
           admission_fee_status: values.admissionFeeStatus === 'Paid' ? 'paid' : 'pending',
           admission_payment_mode:
-            values.admissionFeeStatus === 'Paid' ? dbPaymentMode : undefined,
+            values.admissionFeeStatus === 'Paid' ? values.admissionPaymentMethod : undefined,
           monthly_fee_amount: parsedMonthlyFee > 0 ? parsedMonthlyFee : undefined,
         });
         if (serverRes.error || !serverRes.data) {
           notify('Onboarding failed', serverRes.error ?? 'Could not provision student account.', 'error');
           return;
         }
+        await refreshData();
+        const createdCount = serverRes.data.initial_fees_count ?? 0;
+        const warnings = serverRes.data.warnings ?? [];
+        setModalOpen(false);
+        setCopiedHandoff(false);
+        setHandoff({
+          fullName: values.fullName.trim(),
+          studentId: shortStudentId(serverRes.data.user_id),
+          email: values.email.trim().toLowerCase(),
+          tempPassword: values.portalPassword,
+          classLabel: assignedBatch
+            ? `${assignedBatch.name} (${assignedBatch.startTime}–${assignedBatch.endTime})`
+            : values.classType,
+          initialFeesCount: createdCount,
+        });
+        notify(
+          warnings.length > 0 ? 'Student created with warning' : 'Student onboarded',
+          warnings.length > 0
+            ? warnings.join(' ')
+            : `Account created with ${createdCount} initial fee record(s).`,
+          warnings.length > 0 ? 'error' : 'success'
+        );
+        return;
       }
 
       const res = createStudent({
@@ -563,7 +671,7 @@ export function AdminStudents() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1">
+          <div className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1 max-w-full">
             {(['All', 'Personal', 'Group'] as const).map((type) => (
               <button
                 key={type}
@@ -583,7 +691,7 @@ export function AdminStudents() {
             ))}
           </div>
 
-          <div className="inline-flex items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1">
+          <div className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1 max-w-full">
             {(['All', 'Active', 'Paused', 'Inactive'] as const).map((status) => (
               <button
                 key={status}
@@ -607,8 +715,16 @@ export function AdminStudents() {
 
       {filtered.length === 0 ? (
         <EmptyState
-          title="No matching students"
-          description="Adjust your search filter or onboard a new student account."
+          title={
+            students.length === 0
+              ? 'No student information available yet.'
+              : 'No matching students'
+          }
+          description={
+            students.length === 0
+              ? 'Create your first student account to manage enrollments, attendance, fees, and monthly progress.'
+              : 'Adjust your search filter or onboard a new student account.'
+          }
           actionLabel="Create Student Account"
           onAction={openCreate}
         />
@@ -730,15 +846,17 @@ export function AdminStudents() {
                               <UserX className="h-3.5 w-3.5" />
                             )}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(student)}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-sm text-[#8F2D27] hover:bg-[#F4E3E1] cursor-pointer"
-                            aria-label={`Delete ${student.fullName}`}
-                            title="Remove student"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          {!isLiveAuth && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(student)}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-sm text-[#8F2D27] hover:bg-[#F4E3E1] cursor-pointer"
+                              aria-label={`Delete ${student.fullName}`}
+                              title="Remove student"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -821,6 +939,61 @@ export function AdminStudents() {
                 {...register('email')}
               />
             </div>
+
+            {!editing && (
+              <div className="rounded-sm border border-[#E3DDD0] bg-[#FAF8F3] p-4 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="student-portal-password"
+                    className="block text-xs font-medium text-[#163324]"
+                  >
+                    Initial student portal password <span className="text-[#8F2D27]">*</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={generateTempPassword}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1B3B2B] hover:underline cursor-pointer"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Generate strong password
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    id="student-portal-password"
+                    type={showPortalPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    placeholder="Minimum 8 characters"
+                    className={`w-full rounded-sm border bg-[#FDFCF9] px-3.5 py-2.5 pr-10 text-sm text-[#1C261F] placeholder:text-[#8A948D] transition-colors focus:outline-none ${
+                      errors.portalPassword
+                        ? 'border-[#B6534C] focus:border-[#8F2D27]'
+                        : 'border-[#D8D0C0] focus:border-[#1B3B2B]'
+                    }`}
+                    {...register('portalPassword')}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPortalPassword((prev) => !prev)}
+                    aria-label={showPortalPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-sm text-[#5D6B61] hover:bg-[#EFEAE0] hover:text-[#163324] cursor-pointer"
+                  >
+                    {showPortalPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+                {errors.portalPassword?.message ? (
+                  <p className="text-xs text-[#8F2D27]">{errors.portalPassword.message}</p>
+                ) : (
+                  <p className="text-xs text-[#6B776E]">
+                    Used so this student can sign in at the Login page. Minimum 8 characters — shown
+                    once after creation so you can share it securely.
+                  </p>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Input
@@ -917,7 +1090,6 @@ export function AdminStudents() {
                       { label: 'UPI', value: 'UPI' },
                       { label: 'Cash', value: 'Cash' },
                       { label: 'Bank Transfer', value: 'Bank Transfer' },
-                      { label: 'Card', value: 'Card' },
                     ]}
                     {...register('admissionPaymentMethod')}
                   />
@@ -967,16 +1139,6 @@ export function AdminStudents() {
               {...register('wellnessGoal')}
             />
             <Textarea label="Health & alignment notes" rows={2} {...register('healthNotes')} />
-            {!editing && (
-              <Input
-                label="Initial student portal password"
-                type="password"
-                required
-                helper="Minimum 8 characters. Sent only to authentication — never stored in profile tables."
-                error={errors.portalPassword?.message}
-                {...register('portalPassword')}
-              />
-            )}
           </div>
         </form>
       </Modal>

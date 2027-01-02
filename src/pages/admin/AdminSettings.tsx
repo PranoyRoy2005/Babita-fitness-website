@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { Plus, Save, Trash2 } from 'lucide-react';
 import { useData } from '../../store/DataContext';
 import { Button } from '../../components/ui/Button';
 import { Card, CardDescription, CardHeader, CardTitle } from '../../components/ui/Card';
 import { Input, Textarea } from '../../components/ui/Input';
 import { useToast } from '../../components/ui/Toast';
+import { WebsiteMediaManager } from '../../components/admin/WebsiteMediaManager';
 
 export function AdminSettings() {
   const {
@@ -20,7 +21,6 @@ export function AdminSettings() {
     addTestimonial,
     updateTestimonial,
     deleteTestimonial,
-    resetDemoData,
   } = useData();
   const { notify } = useToast();
   const [form, setForm] = useState(settings);
@@ -37,28 +37,15 @@ export function AdminSettings() {
 
   return (
     <div className="space-y-8">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="text-xs font-medium tracking-wide text-[#5F7A61]">Settings</p>
-          <h1 className="mt-1 font-serif text-3xl font-medium text-[#163324]">
-            Studio &amp; Website Content
-          </h1>
-          <p className="mt-1 text-sm text-[#5D6B61]">
-            Edit every public section—bio, journey, social links, achievements, testimonials, and
-            program details—without changing code.
-          </p>
-        </div>
-        <Button
-          variant="outline"
-          size="sm"
-          leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
-          onClick={() => {
-            resetDemoData();
-            notify('Defaults restored', 'Editable website defaults have been reset.', 'info');
-          }}
-        >
-          Reset Defaults
-        </Button>
+      <div>
+        <p className="text-xs font-medium tracking-wide text-[#5F7A61]">Settings</p>
+        <h1 className="mt-1 font-serif text-3xl font-medium text-[#163324]">
+          Studio &amp; Website Content
+        </h1>
+        <p className="mt-1 text-sm text-[#5D6B61]">
+          Update your studio biography, contact details, social links, achievements, testimonials,
+          and program details.
+        </p>
       </div>
 
       {/* Studio, Founder & Contact */}
@@ -190,11 +177,16 @@ export function AdminSettings() {
             />
             <Input
               label="WhatsApp number (digits with country code)"
-              placeholder="919800000000"
+              placeholder="Country code and number"
               value={form.whatsappNumber}
               onChange={(e) => setForm({ ...form, whatsappNumber: e.target.value })}
             />
           </div>
+
+          <p className="text-xs text-[#6B776E]">
+            Saved social links automatically appear as white icon buttons below the hero buttons on
+            the landing page, as well as in the Contact section and footer.
+          </p>
 
           <div className="pt-2">
             <Button type="submit" leftIcon={<Save className="h-4 w-4" />}>
@@ -203,6 +195,9 @@ export function AdminSettings() {
           </div>
         </form>
       </Card>
+
+      {/* Logo, Hero Video & Website Images */}
+      <WebsiteMediaManager />
 
       {/* Editable Program Catalog */}
       <Card padding="lg">
@@ -268,7 +263,7 @@ export function AdminSettings() {
         <CardHeader>
           <div>
             <CardTitle>Yoga Achievements &amp; Milestones</CardTitle>
-            <CardDescription>Replace placeholders with verified awards, recognitions, or milestones.</CardDescription>
+            <CardDescription>Only verified achievements added here appear on the public website.</CardDescription>
           </div>
           <Button
             size="sm"
@@ -329,7 +324,7 @@ export function AdminSettings() {
                       updateAchievement(item.id, { isPlaceholder: e.target.checked })
                     }
                   />
-                  Mark as placeholder until verified
+                  Hide from public website until verified
                 </label>
                 <button
                   type="button"
@@ -353,7 +348,7 @@ export function AdminSettings() {
         <CardHeader>
           <div>
             <CardTitle>Student Testimonials</CardTitle>
-            <CardDescription>Keep marked as placeholder until genuine student feedback is supplied.</CardDescription>
+            <CardDescription>Only verified student feedback added here appears on the public website.</CardDescription>
           </div>
           <Button
             size="sm"
@@ -402,7 +397,7 @@ export function AdminSettings() {
                       updateTestimonial(item.id, { isPlaceholder: e.target.checked })
                     }
                   />
-                  Mark as placeholder until genuine feedback is supplied
+                  Hide from public website until verified
                 </label>
                 <button
                   type="button"

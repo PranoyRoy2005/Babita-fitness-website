@@ -17,6 +17,7 @@ import { useData } from '../../store/DataContext';
 import { formatCurrency, formatDate, formatShortDate, todayISO } from '../../lib/format';
 import { formatMonthYearLabel, formatOrdinalDay } from '../../lib/fees';
 import { computeAttendanceSummary } from '../../lib/attendance';
+import { AttendanceLegend, getRecentDaysList } from '../../components/attendance/PerDayAttendance';
 import { Card, CardDescription, CardHeader, CardTitle } from '../../components/ui/Card';
 import { EmptyState } from '../../components/ui/States';
 import { StatusText, feeStatusTone, inquiryTone } from '../../components/ui/StatusText';
@@ -54,6 +55,9 @@ export function AdminOverview() {
 
     const newInquiries = inquiries.filter((i) => i.inquiry_status === 'New').length;
 
+    const todaysAbsent = todaysAttendanceRows.filter((a) => a.status === 'Absent').length;
+    const todaysOff = todaysAttendanceRows.filter((a) => a.status === 'Trainer Off').length;
+
     return {
       totalStudents,
       activeStudents,
@@ -64,6 +68,8 @@ export function AdminOverview() {
       todaysClassesNames: todaysBatches.map((b) => b.name),
       todaysAttendanceTotal: todaysAttendanceRows.length,
       todaysPresent,
+      todaysAbsent,
+      todaysOff,
       totalPresent,
       totalAbsent,
       totalTrainerOff,
@@ -115,6 +121,29 @@ export function AdminOverview() {
     ],
     [stats.totalPresent, stats.totalAbsent, stats.totalTrainerOff]
   );
+
+  const dailyAttendanceData = useMemo(() => {
+    const days = getRecentDaysList(14);
+    const byDate = new Map<string, { present: number; absent: number; off: number }>();
+    for (const d of days) byDate.set(d.date, { present: 0, absent: 0, off: 0 });
+    for (const rec of attendance) {
+      const bucket = byDate.get(rec.date);
+      if (!bucket) continue;
+      if (rec.status === 'Present') bucket.present += 1;
+      else if (rec.status === 'Absent') bucket.absent += 1;
+      else bucket.off += 1;
+    }
+    return days.map((d) => {
+      const b = byDate.get(d.date)!;
+      return {
+        date: d.date,
+        label: `${d.dayNum} ${d.weekdayShort.slice(0, 2)}`,
+        present: b.present,
+        absent: b.absent,
+        off: b.off,
+      };
+    });
+  }, [attendance]);
 
   const recentRegistrations = useMemo(
     () => [...students].sort((a, b) => b.joinedDate.localeCompare(a.joinedDate)).slice(0, 5),
@@ -228,11 +257,15 @@ export function AdminOverview() {
           <p className="text-xs text-[#5D6B61]">Today&apos;s Attendance</p>
           <p className="mt-2 font-mono text-2xl font-medium text-[#163324] tabular-nums">
             {stats.todaysAttendanceTotal > 0
-              ? `${stats.todaysPresent}/${stats.todaysAttendanceTotal}`
+              ? `${stats.todaysPresent} P · ${stats.todaysAbsent} A`
               : '0 logged'}
           </p>
           <p className="mt-1 text-xs text-[#6B776E] tabular-nums">
-            {stats.attendanceRate}% overall attendance rate
+            {stats.todaysOff > 0
+              ? `${stats.todaysOff} trainer off · ${stats.attendanceRate}% overall`
+              : attendance.length > 0
+              ? `${stats.attendanceRate}% overall attendance rate`
+              : 'No attendance records have been recorded.'}
           </p>
         </Card>
 
@@ -287,8 +320,8 @@ export function AdminOverview() {
           </CardHeader>
           {monthlyFeeData.length === 0 ? (
             <EmptyState
-              title="No fee data yet"
-              description="Monthly fee records will appear here once created."
+              title="No payment records available."
+              description="Monthly fee records will appear here once added."
             />
           ) : (
             <div className="mt-5 h-64 w-full">
@@ -334,7 +367,9 @@ export function AdminOverview() {
             </div>
           </CardHeader>
           {classDistributionData.length === 0 ? (
-            <p className="py-16 text-center text-xs text-[#6B776E]">No students enrolled yet.</p>
+            <p className="py-16 text-center text-xs text-[#6B776E]">
+              No student information available yet.
+            </p>
           ) : (
             <div className="mt-4 flex flex-col items-center gap-4">
               <div className="h-44 w-full">
@@ -401,7 +436,9 @@ export function AdminOverview() {
             </div>
           </CardHeader>
           {attendance.length === 0 ? (
-            <p className="py-16 text-center text-xs text-[#6B776E]">No attendance recorded yet.</p>
+            <p className="py-16 text-center text-xs text-[#6B776E]">
+              No attendance records have been recorded.
+            </p>
           ) : (
             <div className="mt-4 flex flex-col gap-4">
               <div className="h-44 w-full">
@@ -450,6 +487,69 @@ export function AdminOverview() {
         </Card>
       </div>
 
+      {/* Per-Day Attendance (Last 14 Days) */}
+      <Card padding="md">
+        <CardHeader>
+          <div>
+            <CardTitle>Per-Day Attendance (Last 14 Days)</CardTitle>
+            <CardDescription>
+              Daily count of students marked Present, Absent, or Trainer Off across all batches.
+            </CardDescription>
+          </div>
+          <Link
+            to="/admin/attendance"
+            className="inline-flex items-center gap-1 text-xs font-medium text-[#1B3B2B] hover:underline whitespace-nowrap"
+          >
+            Open daily matrix
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </CardHeader>
+        {attendance.length === 0 ? (
+          <div className="mt-4">
+            <EmptyState
+              title="No attendance records have been recorded."
+              description="Daily attendance bars will appear here once sessions are logged."
+            />
+          </div>
+        ) : (
+          <>
+            <div className="mt-3">
+              <AttendanceLegend compact />
+            </div>
+            <div className="mt-4 h-56 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={dailyAttendanceData} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#EAE4D7" vertical={false} />
+                  <XAxis
+                    dataKey="label"
+                    tick={{ fill: '#5D6B61', fontSize: 11 }}
+                    axisLine={{ stroke: '#E3DDD0' }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    allowDecimals={false}
+                    tick={{ fill: '#5D6B61', fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#FDFCF9',
+                      border: '1px solid #DFD7C6',
+                      borderRadius: '2px',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Bar dataKey="present" name="Present" stackId="daily" fill="#1F5135" radius={[0, 0, 0, 0]} />
+                  <Bar dataKey="absent" name="Absent" stackId="daily" fill="#A34842" radius={[0, 0, 0, 0]} />
+                  <Bar dataKey="off" name="Trainer Off" stackId="daily" fill="#9FA6A1" radius={[2, 2, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </>
+        )}
+      </Card>
+
       {/* Recent Registrations + Recent Payments */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card padding="none">
@@ -470,7 +570,7 @@ export function AdminOverview() {
           </div>
           {recentRegistrations.length === 0 ? (
             <p className="px-6 py-10 text-center text-sm text-[#6B776E]">
-              No students registered yet.
+              No student information available yet.
             </p>
           ) : (
             <div className="divide-y divide-[#EFEAE0]">
@@ -516,7 +616,7 @@ export function AdminOverview() {
           </div>
           {recentPayments.length === 0 ? (
             <p className="px-6 py-10 text-center text-sm text-[#6B776E]">
-              No payment updates recorded yet.
+              No payment records available.
             </p>
           ) : (
             <div className="divide-y divide-[#EFEAE0]">
@@ -571,7 +671,7 @@ export function AdminOverview() {
         </div>
         {recentInquiries.length === 0 ? (
           <p className="px-6 py-10 text-center text-sm text-[#6B776E]">
-            No coaching inquiries received yet.
+            No new applications received.
           </p>
         ) : (
           <div className="overflow-x-auto">

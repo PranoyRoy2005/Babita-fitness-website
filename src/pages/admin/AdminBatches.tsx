@@ -15,6 +15,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useData } from '../../store/DataContext';
+import { batchesService, enrollmentsService } from '../../lib/supabase/services';
 import type { Batch } from '../../types';
 import {
   WEEKDAYS,
@@ -49,8 +50,17 @@ const batchSchema = z.object({
 type BatchFormValues = z.infer<typeof batchSchema>;
 
 export function AdminBatches() {
-  const { batches, programs, students, createBatch, updateBatch, deleteBatch, updateStudent } =
-    useData();
+  const {
+    batches,
+    programs,
+    students,
+    isLiveAuth,
+    refreshData,
+    createBatch,
+    updateBatch,
+    deleteBatch,
+    updateStudent,
+  } = useData();
   const { notify } = useToast();
 
   const [viewTab, setViewTab] = useState<ViewTab>('batches');
@@ -197,7 +207,7 @@ export function AdminBatches() {
     );
   };
 
-  const onSubmit = (values: BatchFormValues) => {
+  const onSubmit = async (values: BatchFormValues) => {
     if (selectedDays.length === 0) {
       notify('Select days', 'Please pick at least one training day.', 'error');
       return;
@@ -221,6 +231,38 @@ export function AdminBatches() {
       active: editing ? editing.active : true,
     };
 
+    if (isLiveAuth) {
+      const dbPatch = {
+        batch_name: values.name.trim(),
+        class_type: (values.mode === 'Personal' ? 'personal' : 'group') as 'personal' | 'group',
+        start_time: values.startTime,
+        end_time: values.endTime,
+        days_of_week: selectedDays,
+      };
+      if (editing) {
+        const res = await batchesService.update(editing.id, dbPatch);
+        if (res.error) {
+          notify('Could not update batch', res.error, 'error');
+          return;
+        }
+      } else {
+        const res = await batchesService.create(dbPatch);
+        if (res.error) {
+          notify('Could not create batch', res.error, 'error');
+          return;
+        }
+      }
+      await refreshData();
+      notify(
+        editing ? 'Batch updated' : 'Batch created',
+        draftConflicts.length > 0
+          ? `${values.name} saved with ${draftConflicts.length} schedule overlap warning(s).`
+          : `${values.name} has been saved to the studio schedule.`
+      );
+      setModalOpen(false);
+      return;
+    }
+
     if (editing) {
       updateBatch(editing.id, payload);
       notify(
@@ -241,21 +283,39 @@ export function AdminBatches() {
     setModalOpen(false);
   };
 
-  const handleAssignStudent = () => {
+  const handleAssignStudent = async () => {
     if (!rosterBatch || !assignStudentId) return;
     const student = students.find((s) => s.id === assignStudentId);
     if (!student) return;
-    updateStudent(student.id, {
-      batchId: rosterBatch.id,
-      classType: rosterBatch.mode,
-    });
+    if (isLiveAuth) {
+      const res = await enrollmentsService.replaceStudentBatch(student.id, rosterBatch.id);
+      if (res.error) {
+        notify('Assignment failed', res.error, 'error');
+        return;
+      }
+      await refreshData();
+    } else {
+      updateStudent(student.id, {
+        batchId: rosterBatch.id,
+        classType: rosterBatch.mode,
+      });
+    }
     setAssignStudentId('');
     notify('Student assigned', `${student.fullName} added to ${rosterBatch.name}.`);
   };
 
-  const handleRemoveStudent = (studentId: string, studentName: string) => {
+  const handleRemoveStudent = async (studentId: string, studentName: string) => {
     if (!rosterBatch) return;
-    updateStudent(studentId, { batchId: '' });
+    if (isLiveAuth) {
+      const res = await enrollmentsService.unenroll(rosterBatch.id, studentId);
+      if (res.error) {
+        notify('Removal failed', res.error, 'error');
+        return;
+      }
+      await refreshData();
+    } else {
+      updateStudent(studentId, { batchId: '' });
+    }
     notify('Student removed', `${studentName} was removed from ${rosterBatch.name}.`);
   };
 
@@ -368,19 +428,21 @@ export function AdminBatches() {
                 <Users className="h-3.5 w-3.5" />
                 Manage Students ({assigned.length})
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  updateBatch(batch.id, { active: !batch.active });
-                  notify(
-                    'Batch updated',
-                    `${batch.name} marked ${!batch.active ? 'active' : 'paused'}.`
-                  );
-                }}
-                className="text-xs font-medium text-[#526056] hover:text-[#163324] underline underline-offset-4 cursor-pointer"
-              >
-                {batch.active ? 'Pause' : 'Activate'}
-              </button>
+              {!isLiveAuth && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateBatch(batch.id, { active: !batch.active });
+                    notify(
+                      'Batch updated',
+                      `${batch.name} marked ${!batch.active ? 'active' : 'paused'}.`
+                    );
+                  }}
+                  className="text-xs font-medium text-[#526056] hover:text-[#163324] underline underline-offset-4 cursor-pointer"
+                >
+                  {batch.active ? 'Pause' : 'Activate'}
+                </button>
+              )}
             </div>
             <div className="flex items-center gap-0.5">
               <button
@@ -456,7 +518,7 @@ export function AdminBatches() {
 
       {/* View Switcher */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="inline-flex items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1 w-fit">
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1 w-fit max-w-full">
           {(
             [
               { id: 'batches', label: 'Batches', icon: Users },
@@ -495,7 +557,7 @@ export function AdminBatches() {
                 className="w-full rounded-sm border border-[#D8D0C0] bg-[#FDFCF9] py-2 pl-9 pr-3 text-sm text-[#1C261F] placeholder:text-[#8A948D] focus:border-[#1B3B2B] focus:outline-none"
               />
             </div>
-            <div className="inline-flex items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1 w-fit">
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1 w-fit max-w-full">
               {(['All', 'Personal', 'Group'] as const).map((mode) => (
                 <button
                   key={mode}
@@ -586,7 +648,7 @@ export function AdminBatches() {
                 key={day}
                 className={`rounded-sm border ${
                   isToday ? 'border-[#1B3B2B] bg-[#F6F9F6]' : 'border-[#E3DDD0] bg-[#FDFCF9]'
-                } p-3 flex flex-col gap-2.5 min-h-[200px]`}
+                } p-3 flex flex-col gap-2.5 min-h-[96px] xl:min-h-[200px]`}
               >
                 <div className="flex items-center justify-between border-b border-[#ECE6DA] pb-2">
                   <button
@@ -979,10 +1041,21 @@ export function AdminBatches() {
           detail="No students are currently assigned to this batch. Consider pausing it instead if you want to retain past class records."
           confirmLabel="Delete Batch"
           onConfirm={() => {
-            if (deleteTarget) {
-              deleteBatch(deleteTarget.id);
-              notify('Batch deleted', `${deleteTarget.name} removed.`);
-            }
+            if (!deleteTarget) return;
+            const target = deleteTarget;
+            void (async () => {
+              if (isLiveAuth) {
+                const res = await batchesService.delete(target.id);
+                if (res.error) {
+                  notify('Cannot delete batch', res.error, 'error');
+                  return;
+                }
+                await refreshData();
+              } else {
+                deleteBatch(target.id);
+              }
+              notify('Batch deleted', `${target.name} removed.`);
+            })();
           }}
         />
       )}

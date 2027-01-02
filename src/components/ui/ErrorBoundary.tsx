@@ -49,13 +49,8 @@ export class ErrorBoundary extends React.Component<
             </h1>
             <p className="mt-2 text-sm leading-relaxed text-[#5D6B61]">
               We ran into a temporary issue while loading this page. Your saved studio records are
-              safe.
+              safe. Please reload the page or return home to continue.
             </p>
-            {this.state.errorMessage && (
-              <p className="mt-3 rounded-sm border border-[#EAE4D7] bg-[#FAF8F3] px-3 py-2 font-mono text-xs text-[#6B776E] break-words">
-                {this.state.errorMessage}
-              </p>
-            )}
             <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
               <button
                 type="button"

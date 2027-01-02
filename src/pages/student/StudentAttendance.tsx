@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Lock } from 'lucide-react';
 import { useData } from '../../store/DataContext';
 import {
@@ -7,6 +7,7 @@ import {
 } from '../../lib/attendance';
 import { formatDate } from '../../lib/format';
 import { AttendanceCalendar } from '../../components/attendance/AttendanceCalendar';
+import { StudentDailyStrip } from '../../components/attendance/PerDayAttendance';
 import { Card } from '../../components/ui/Card';
 import { EmptyState } from '../../components/ui/States';
 import { StatusText, attendanceTone } from '../../components/ui/StatusText';
@@ -21,13 +22,18 @@ export function StudentAttendance() {
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [currentStudent, attendance]);
 
-  const defaultMonth = useMemo(() => {
-    const thisMonth = formatMonthYearFromDate(new Date());
-    if (allStudentRecords.some((r) => r.date.startsWith(thisMonth))) return thisMonth;
-    return allStudentRecords[0]?.date.slice(0, 7) ?? thisMonth;
-  }, [allStudentRecords]);
+  const [monthYear, setMonthYear] = useState<string>(() => formatMonthYearFromDate(new Date()));
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const autoPickedRef = useRef(false);
 
-  const [monthYear, setMonthYear] = useState<string>(defaultMonth);
+  useEffect(() => {
+    if (autoPickedRef.current || allStudentRecords.length === 0) return;
+    autoPickedRef.current = true;
+    const thisMonth = formatMonthYearFromDate(new Date());
+    if (!allStudentRecords.some((r) => r.date.startsWith(thisMonth))) {
+      setMonthYear(allStudentRecords[0].date.slice(0, 7));
+    }
+  }, [allStudentRecords]);
 
   const monthRecords = useMemo(
     () => allStudentRecords.filter((r) => r.date.startsWith(monthYear)),
@@ -102,22 +108,49 @@ export function StudentAttendance() {
         </Card>
       </div>
 
+      {/* Full-Month Day-by-Day Strip */}
+      <Card padding="md">
+        <div className="mb-3 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="font-serif text-lg font-medium text-[#163324]">
+              Per-Day Rhythm ({monthYear})
+            </h2>
+            <p className="text-xs text-[#5D6B61]">
+              Every calendar day at a glance — click any day to highlight it below.
+            </p>
+          </div>
+        </div>
+        <StudentDailyStrip
+          records={allStudentRecords}
+          batches={batches}
+          monthYear={monthYear}
+          selectedDate={selectedDate}
+          onSelectDate={setSelectedDate}
+          showDetail={false}
+        />
+      </Card>
+
       {/* Monthly Attendance Calendar */}
       <Card padding="lg">
         <AttendanceCalendar
           monthYear={monthYear}
-          onMonthChange={setMonthYear}
+          onMonthChange={(next) => {
+            setSelectedDate(null);
+            setMonthYear(next);
+          }}
           records={allStudentRecords}
           batches={batches}
           title="My Monthly Attendance Calendar"
           subtitle="Select any marked day to see the batch details or holiday reason."
+          selectedDate={selectedDate}
+          onSelectDate={setSelectedDate}
         />
       </Card>
 
       {/* Monthly History Table */}
       {monthRecords.length === 0 ? (
         <EmptyState
-          title="No attendance entries for this month"
+          title="No attendance records have been recorded."
           description="Use the month arrows above to browse other months. Your instructor records attendance after each scheduled session."
         />
       ) : (

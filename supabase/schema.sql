@@ -16,10 +16,23 @@ create table if not exists public.users (
   phone text,
   role text not null check (role in ('admin', 'student')),
   is_active boolean not null default true,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
+create unique index if not exists uq_users_email_lower on public.users (lower(email));
 create index if not exists idx_users_role_active on public.users (role, is_active);
+
+-- Shared updated_at timestamp trigger function
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.updated_at := now();
+  return new;
+end;
+$$;
 
 -- ---------------------------------------------------------------------
 -- Helper functions for RLS (SECURITY DEFINER avoids recursive RLS reads)
@@ -69,7 +82,8 @@ create table if not exists public.student_profiles (
   class_type text not null check (class_type in ('personal', 'group')),
   fee_due_day integer not null default 5 check (fee_due_day >= 1 and fee_due_day <= 31),
   joined_date date not null default current_date,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
 create index if not exists idx_student_profiles_class_type
@@ -86,6 +100,7 @@ create table if not exists public.batches (
   end_time time not null,
   days_of_week text[] not null check (cardinality(days_of_week) >= 1),
   created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
   constraint chk_batch_time_order check (end_time > start_time)
 );
 
@@ -113,12 +128,13 @@ create index if not exists idx_batch_enrollments_batch
 -- ---------------------------------------------------------------------
 create table if not exists public.attendance (
   id uuid primary key default gen_random_uuid(),
-  student_id uuid not null references public.student_profiles(user_id) on delete cascade,
-  batch_id uuid not null references public.batches(id) on delete cascade,
+  student_id uuid not null references public.student_profiles(user_id) on delete restrict,
+  batch_id uuid not null references public.batches(id) on delete restrict,
   date date not null,
   status text not null check (status in ('present', 'absent', 'trainer_off')),
   note text,
   created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
   constraint uq_attendance_student_batch_date unique (student_id, batch_id, date)
 );
 
@@ -168,7 +184,7 @@ $$;
 -- ---------------------------------------------------------------------
 create table if not exists public.fees (
   id uuid primary key default gen_random_uuid(),
-  student_id uuid not null references public.student_profiles(user_id) on delete cascade,
+  student_id uuid not null references public.student_profiles(user_id) on delete restrict,
   fee_category text not null check (fee_category in ('admission', 'monthly')),
   month_year text not null check (month_year ~ '^\d{4}-(0[1-9]|1[0-2])$'),
   amount numeric(10, 2) not null check (amount >= 0),
@@ -178,6 +194,7 @@ create table if not exists public.fees (
   paid_on date,
   payment_mode text check (payment_mode in ('UPI', 'Cash', 'Bank Transfer')),
   created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
   constraint chk_fee_payment_consistency check (
     (status = 'paid' and paid_on is not null and payment_mode is not null)
     or (status = 'pending')
@@ -188,8 +205,15 @@ create unique index if not exists uq_fees_monthly_student_period
   on public.fees (student_id, month_year)
   where fee_category = 'monthly';
 
+create unique index if not exists uq_fees_admission_student
+  on public.fees (student_id)
+  where fee_category = 'admission';
+
 create index if not exists idx_fees_student_status
   on public.fees (student_id, status);
+
+create index if not exists idx_fees_category_status
+  on public.fees (fee_category, status);
 
 create index if not exists idx_fees_month_year
   on public.fees (month_year desc);
@@ -242,16 +266,52 @@ as $$
   select p_status = 'pending' and p_due_date is not null and current_date > p_due_date;
 $$;
 
+-- Preserve settled payment history (no silent delete or alteration)
+create or replace function public.trg_protect_paid_fee()
+returns trigger
+language plpgsql
+as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.status = 'paid' then
+      raise exception 'Paid fee records are permanently preserved and cannot be deleted.';
+    end if;
+    return old;
+  end if;
+
+  if tg_op = 'UPDATE' and old.status = 'paid' then
+    if new.status <> 'paid'
+       or new.student_id <> old.student_id
+       or new.fee_category <> old.fee_category
+       or new.month_year <> old.month_year
+       or new.amount <> old.amount
+       or new.due_date <> old.due_date
+       or new.paid_on is distinct from old.paid_on
+       or new.payment_mode is distinct from old.payment_mode then
+      raise exception 'Settled payment records cannot be altered or reverted to pending.';
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists protect_paid_fee_before_change on public.fees;
+create trigger protect_paid_fee_before_change
+  before update or delete on public.fees
+  for each row execute function public.trg_protect_paid_fee();
+
 -- ---------------------------------------------------------------------
 -- 7. monthly_weights (one entry per student per month_year)
 -- ---------------------------------------------------------------------
 create table if not exists public.monthly_weights (
   id uuid primary key default gen_random_uuid(),
-  student_id uuid not null references public.student_profiles(user_id) on delete cascade,
+  student_id uuid not null references public.student_profiles(user_id) on delete restrict,
   month_year text not null check (month_year ~ '^\d{4}-(0[1-9]|1[0-2])$'),
   weight_kg numeric(5, 2) not null check (weight_kg > 15 and weight_kg < 350),
   recorded_date date not null default current_date,
   created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
   constraint uq_monthly_weight_student_period unique (student_id, month_year)
 );
 
@@ -278,8 +338,38 @@ create table if not exists public.coaching_inquiries (
   inquiry_status text not null default 'New' check (inquiry_status in ('New', 'Under Review', 'Accepted', 'Rejected')),
   admin_notes text,
   student_account_created boolean not null default false,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
+
+-- Automatic updated_at triggers
+drop trigger if exists trg_users_updated_at on public.users;
+create trigger trg_users_updated_at before update on public.users
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_student_profiles_updated_at on public.student_profiles;
+create trigger trg_student_profiles_updated_at before update on public.student_profiles
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_batches_updated_at on public.batches;
+create trigger trg_batches_updated_at before update on public.batches
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_attendance_updated_at on public.attendance;
+create trigger trg_attendance_updated_at before update on public.attendance
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_fees_updated_at on public.fees;
+create trigger trg_fees_updated_at before update on public.fees
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_monthly_weights_updated_at on public.monthly_weights;
+create trigger trg_monthly_weights_updated_at before update on public.monthly_weights
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_coaching_inquiries_updated_at on public.coaching_inquiries;
+create trigger trg_coaching_inquiries_updated_at before update on public.coaching_inquiries
+  for each row execute function public.set_updated_at();
 
 create index if not exists idx_coaching_inquiries_created_at
   on public.coaching_inquiries (created_at desc);
@@ -406,6 +496,17 @@ create policy "Admin full access on coaching_inquiries"
 -- =====================================================================
 -- EXPLICIT GRANTS (RLS policies above strictly govern row access)
 -- =====================================================================
+revoke all on table
+  public.users,
+  public.student_profiles,
+  public.batches,
+  public.batch_enrollments,
+  public.attendance,
+  public.fees,
+  public.monthly_weights,
+  public.coaching_inquiries
+from anon;
+
 grant usage on schema public to anon, authenticated, service_role;
 
 -- Public visitors can only submit coaching inquiries (no read/write elsewhere)
@@ -434,6 +535,11 @@ grant all on table
   public.monthly_weights,
   public.coaching_inquiries
 to service_role;
+
+revoke execute on function public.is_studio_admin() from anon, public;
+revoke execute on function public.is_active_student() from anon, public;
+revoke execute on function public.calculate_monthly_due_date(text, integer) from anon, public;
+revoke execute on function public.compute_fee_overdue(text, date) from anon, public;
 
 grant execute on function public.is_studio_admin() to authenticated, service_role;
 grant execute on function public.is_active_student() to authenticated, service_role;

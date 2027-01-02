@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet } from 'react-router-dom';
 import { ExternalLink, Menu, X } from 'lucide-react';
 import { useData } from '../../store/DataContext';
 import { cn, safeExternalUrl, whatsappHref } from '../../lib/format';
+import { safeImageUrl } from '../../lib/media';
 
 const NAV_LINKS = [
   { label: 'About', to: '/about' },
@@ -22,18 +23,26 @@ export function PublicLayout() {
   const instagram = safeExternalUrl(settings.instagramUrl);
   const facebook = safeExternalUrl(settings.facebookUrl);
   const whatsapp = whatsappHref(settings.whatsappNumber);
+  const logoSrc = safeImageUrl(settings.logoUrl);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAF8F3] text-[#1C261F]">
+    <div className="min-h-screen flex flex-col bg-[#FAF8F3] text-[#1C261F] overflow-x-clip">
       {/* Strict 3-zone Top Bar Contract */}
       <header className="sticky top-0 z-40 border-b border-[#E5DFD2] bg-[#FAF8F3]/95 backdrop-blur-sm">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-8 px-6 lg:px-10">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 sm:gap-8 px-4 sm:px-6 lg:px-10">
           <Link
             to="/"
             onClick={() => setMenuOpen(false)}
-            className="font-serif text-xl font-medium tracking-tight text-[#163324] whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2.5 font-serif text-xl font-medium tracking-tight text-[#163324] whitespace-nowrap shrink-0 transition-all duration-300"
           >
-            {settings.brandName}
+            {logoSrc && (
+              <img
+                src={logoSrc}
+                alt={`${settings.brandName} logo`}
+                className="h-8 w-8 sm:h-9 sm:w-9 shrink-0 rounded-sm object-contain transition-all duration-300"
+              />
+            )}
+            <span className="transition-transform duration-300">{settings.brandName}</span>
           </Link>
 
           <nav className="hidden md:flex items-center gap-7" aria-label="Primary navigation">
@@ -75,7 +84,7 @@ export function PublicLayout() {
         </div>
 
         {menuOpen && (
-          <div className="border-t border-[#E5DFD2] bg-[#FDFCF9] px-6 py-4 md:hidden">
+          <div className="border-t border-[#E5DFD2] bg-[#FDFCF9] px-4 sm:px-6 py-4 md:hidden">
             <nav className="flex flex-col space-y-1" aria-label="Mobile navigation">
               <NavLink
                 to="/"
@@ -112,7 +121,7 @@ export function PublicLayout() {
 
       {/* Complete Division 2 Editorial Footer */}
       <footer className="border-t border-[#E3DDD0] bg-[#F3EFE6] text-[#3A473E]">
-        <div className="mx-auto max-w-7xl px-6 py-14 lg:px-10">
+        <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 sm:py-14 lg:px-10">
           <div className="grid grid-cols-1 gap-10 md:grid-cols-12">
             <div className="md:col-span-4 space-y-3">
               <p className="font-serif text-xl font-medium text-[#163324]">{settings.brandName}</p>
@@ -182,10 +191,19 @@ export function PublicLayout() {
             <div className="md:col-span-3 space-y-2.5">
               <p className="text-xs font-medium tracking-wide text-[#163324]">Contact &amp; Social</p>
               <div className="space-y-1.5 text-sm text-[#526056]">
-                <p>{settings.address}</p>
-                <p>{settings.city}</p>
-                <p>{settings.email}</p>
-                <p className="tabular-nums">{settings.phone}</p>
+                {settings.address && <p>{settings.address}</p>}
+                {settings.city && <p>{settings.city}</p>}
+                {settings.email && <p>{settings.email}</p>}
+                {settings.phone && <p className="tabular-nums">{settings.phone}</p>}
+                {!settings.address && !settings.city && !settings.email && !settings.phone && (
+                  <p className="text-xs text-[#6B776E]">
+                    Reach out through the{' '}
+                    <Link to="/apply" className="text-[#1B3B2B] underline underline-offset-4">
+                      admission inquiry form
+                    </Link>
+                    .
+                  </p>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2 text-xs font-medium text-[#1B3B2B]">
                 {instagram && (

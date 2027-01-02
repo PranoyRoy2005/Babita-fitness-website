@@ -46,7 +46,7 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="modal-title"
@@ -62,7 +62,7 @@ export function Modal({
           sizeMap[size]
         )}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-[#EAE4D7] px-6 py-5">
+        <div className="flex items-start justify-between gap-3 border-b border-[#EAE4D7] px-4 py-4 sm:gap-4 sm:px-6 sm:py-5">
           <div>
             <h2 id="modal-title" className="font-serif text-xl font-medium text-[#163324]">
               {title}
@@ -81,10 +81,10 @@ export function Modal({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
+        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">{children}</div>
 
         {footer && (
-          <div className="flex flex-wrap items-center justify-end gap-3 border-t border-[#EAE4D7] bg-[#FAF8F3] px-6 py-4">
+          <div className="flex flex-wrap items-center justify-end gap-2.5 sm:gap-3 border-t border-[#EAE4D7] bg-[#FAF8F3] px-4 py-3.5 sm:px-6 sm:py-4">
             {footer}
           </div>
         )}

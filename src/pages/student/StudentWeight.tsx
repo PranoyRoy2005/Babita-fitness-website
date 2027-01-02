@@ -113,7 +113,7 @@ export function StudentWeight() {
         </div>
         {summary.sorted.length === 0 ? (
           <p className="px-6 py-10 text-center text-sm text-[#6B776E]">
-            No monthly weight readings have been recorded yet.
+            No monthly weight records available.
           </p>
         ) : (
           <div className="overflow-x-auto">

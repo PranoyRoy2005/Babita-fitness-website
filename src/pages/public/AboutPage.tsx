@@ -1,8 +1,9 @@
 import { Link } from 'react-router-dom';
 import { ArrowRight, Award } from 'lucide-react';
 import { useData } from '../../store/DataContext';
-import { STUDIO_IMAGES } from '../../lib/images';
+import { FounderPortraitFrame } from '../../components/brand/BrandEmblems';
 import { SafeImage } from '../../components/ui/SafeImage';
+import { safeImageUrl } from '../../lib/media';
 
 const PHILOSOPHY_PILLARS = [
   {
@@ -30,23 +31,37 @@ const PHILOSOPHY_PILLARS = [
 export function AboutPage() {
   const { settings, achievements } = useData();
   const paragraphs = settings.founderBioFull.split(/\n\n+/).filter(Boolean);
+  const verifiedAchievements = achievements.filter((item) => !item.isPlaceholder);
+  const founderImage = safeImageUrl(settings.founderImageUrl);
+  const founderAlt =
+    settings.founderImageAlt?.trim() || `${settings.founderName}, ${settings.founderRole}`;
+  const founderCaption = settings.founderImageCaption?.trim();
 
   return (
-    <div className="mx-auto max-w-7xl px-6 py-14 lg:px-10 lg:py-20">
+    <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 sm:py-14 lg:px-10 lg:py-20">
       <div className="grid grid-cols-1 gap-12 lg:grid-cols-12 lg:items-start">
         <div className="lg:col-span-5">
-          <div className="aspect-[3/4] overflow-hidden rounded-sm border border-[#E3DDD0] bg-[#EAE4D7]">
-            <SafeImage
-              src={STUDIO_IMAGES.founderPortrait}
-              alt={`${settings.founderName}, ${settings.founderRole}`}
-              fallbackTitle={settings.founderName}
-              loading="eager"
-              className="h-full w-full object-cover object-top"
+          {founderImage ? (
+            <div className="aspect-[4/5] overflow-hidden rounded-sm border border-[#DDD5C5] bg-[#EAE4D7]">
+              <SafeImage
+                src={founderImage}
+                alt={founderAlt}
+                fallbackTitle={settings.founderName}
+                className="h-full w-full object-cover object-top"
+              />
+            </div>
+          ) : (
+            <FounderPortraitFrame
+              name={settings.founderName}
+              role={settings.founderRole}
+              brandName={settings.brandName}
             />
-          </div>
+          )}
           <div className="mt-4 text-xs text-[#5D6B61]">
             <p className="font-medium text-[#163324]">{settings.founderName}</p>
-            <p className="mt-0.5">{settings.founderRole} · {settings.brandName}</p>
+            <p className="mt-0.5">
+              {founderCaption || `${settings.founderRole} · ${settings.brandName}`}
+            </p>
           </div>
         </div>
 
@@ -122,9 +137,9 @@ export function AboutPage() {
         </div>
       </section>
 
-      {/* Achievements & Milestones */}
-      <section className="mt-20 border-t border-[#E3DDD0] pt-16">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+      {/* Achievements & Milestones (shown only when verified entries exist) */}
+      {verifiedAchievements.length > 0 && (
+        <section className="mt-20 border-t border-[#E3DDD0] pt-16">
           <div>
             <p className="text-xs font-medium tracking-wide text-[#73573E]">
               Achievements &amp; Milestones
@@ -133,26 +148,24 @@ export function AboutPage() {
               Verified recognitions
             </h2>
           </div>
-          <p className="text-xs text-[#6B776E]">Editable in Admin Settings</p>
-        </div>
 
-        <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-3">
-          {achievements.map((item) => (
-            <div
-              key={item.id}
-              className="rounded-sm border border-[#E3DDD0] bg-[#FDFCF9] p-6 space-y-2.5"
-            >
-              <Award className="h-5 w-5 text-[#73573E]" strokeWidth={1.5} />
-              <p className="text-xs text-[#6B776E]">
-                {item.year} · {item.organization}
-                {item.isPlaceholder ? ' · Placeholder' : ''}
-              </p>
-              <h3 className="font-serif text-lg font-medium text-[#163324]">{item.title}</h3>
-              <p className="text-sm leading-relaxed text-[#4F5D53]">{item.description}</p>
-            </div>
-          ))}
-        </div>
-      </section>
+          <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-3">
+            {verifiedAchievements.map((item) => (
+              <div
+                key={item.id}
+                className="rounded-sm border border-[#E3DDD0] bg-[#FDFCF9] p-6 space-y-2.5"
+              >
+                <Award className="h-5 w-5 text-[#73573E]" strokeWidth={1.5} />
+                <p className="text-xs text-[#6B776E]">
+                  {item.year} · {item.organization}
+                </p>
+                <h3 className="font-serif text-lg font-medium text-[#163324]">{item.title}</h3>
+                <p className="text-sm leading-relaxed text-[#4F5D53]">{item.description}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

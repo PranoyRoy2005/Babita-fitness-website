@@ -1,22 +1,35 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Award, ChevronLeft, ChevronRight } from 'lucide-react';
-import { GALLERY_CATEGORIES, GALLERY_ITEMS, type GalleryCategory } from '../../lib/images';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { GALLERY_CATEGORIES, type GalleryCategory } from '../../lib/images';
+import { safeImageUrl } from '../../lib/media';
+import { useData } from '../../store/DataContext';
 import { SafeImage } from '../../components/ui/SafeImage';
 import { Modal } from '../../components/ui/Modal';
 import { Button } from '../../components/ui/Button';
+import { EmptyState } from '../../components/ui/States';
 
 const FILTER_OPTIONS: ReadonlyArray<'All' | GalleryCategory> = ['All', ...GALLERY_CATEGORIES];
 
 export function GalleryPage() {
+  const { galleryItems } = useData();
   const [category, setCategory] = useState<'All' | GalleryCategory>('All');
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  const visibleItems = useMemo(() => {
-    if (category === 'All') return GALLERY_ITEMS;
-    return GALLERY_ITEMS.filter((item) => item.category === category);
-  }, [category]);
+  const realItems = useMemo(
+    () =>
+      galleryItems
+        .filter((item) => !item.isPlaceholder)
+        .map((item) => ({ ...item, safeSrc: safeImageUrl(item.image) }))
+        .filter((item): item is typeof item & { safeSrc: string } => Boolean(item.safeSrc)),
+    [galleryItems]
+  );
 
-  const photoItems = useMemo(() => visibleItems.filter((item) => Boolean(item.image)), [visibleItems]);
+  const visibleItems = useMemo(() => {
+    if (category === 'All') return realItems;
+    return realItems.filter((item) => item.category === category);
+  }, [realItems, category]);
+
+  const photoItems = visibleItems;
   const selectedIndex = photoItems.findIndex((item) => item.id === selectedId);
   const selectedItem = selectedIndex >= 0 ? photoItems[selectedIndex] : null;
 
@@ -43,7 +56,7 @@ export function GalleryPage() {
   });
 
   return (
-    <div className="mx-auto max-w-7xl px-6 py-14 lg:px-10 lg:py-20">
+    <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 sm:py-14 lg:px-10 lg:py-20">
       <div className="flex flex-col gap-6 border-b border-[#E3DDD0] pb-8">
         <div className="max-w-2xl">
           <p className="text-xs font-medium tracking-wide text-[#5F7A61]">Gallery</p>
@@ -51,36 +64,45 @@ export function GalleryPage() {
             Moments from the practice
           </h1>
           <p className="mt-3 text-[15px] leading-relaxed text-[#4F5D53]">
-            Explore yoga practice, group sessions, personal coaching, wellness activities, and
-            reserved space for studio events and achievements.
+            Explore yoga practice, group sessions, personal coaching, and wellness activities from
+            Babita Fitness.
           </p>
         </div>
 
-        <div className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1 w-fit">
-          {FILTER_OPTIONS.map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => {
-                setCategory(cat);
-                setSelectedId(null);
-              }}
-              className={`rounded-sm px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                category === cat
-                  ? 'bg-[#FDFCF9] text-[#163324] shadow-[0_1px_2px_rgba(20,45,32,0.08)]'
-                  : 'text-[#526056] hover:text-[#163324]'
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
-        </div>
+        {realItems.length > 0 && (
+          <div className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1 w-fit max-w-full">
+            {FILTER_OPTIONS.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => {
+                  setCategory(cat);
+                  setSelectedId(null);
+                }}
+                className={`rounded-sm px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  category === cat
+                    ? 'bg-[#FDFCF9] text-[#163324] shadow-[0_1px_2px_rgba(20,45,32,0.08)]'
+                    : 'text-[#526056] hover:text-[#163324]'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      <div className="mt-10 grid grid-cols-1 gap-8 sm:grid-cols-2 lg:grid-cols-3">
-        {visibleItems.map((item) => (
-          <figure key={item.id} className="group flex flex-col">
-            {item.image ? (
+      {visibleItems.length === 0 ? (
+        <div className="mt-10">
+          <EmptyState
+            title="Authentic studio photographs coming soon."
+            description="Only genuine Babita Fitness class, practice, and event photographs will be published in this gallery."
+          />
+        </div>
+      ) : (
+        <div className="mt-10 grid grid-cols-1 gap-8 sm:grid-cols-2 lg:grid-cols-3">
+          {visibleItems.map((item) => (
+            <figure key={item.id} className="group flex flex-col">
               <button
                 type="button"
                 onClick={() => setSelectedId(item.id)}
@@ -89,33 +111,23 @@ export function GalleryPage() {
               >
                 <div className="aspect-[4/3] overflow-hidden">
                   <SafeImage
-                    src={item.image}
+                    src={item.safeSrc}
                     alt={item.title}
                     fallbackTitle={item.title}
                     className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                 </div>
               </button>
-            ) : (
-              <div className="flex aspect-[4/3] w-full flex-col items-center justify-center rounded-sm border border-dashed border-[#CFC6B4] bg-[#F4F0E7] p-6 text-center">
-                <Award className="h-7 w-7 text-[#73573E]" strokeWidth={1.5} />
-                <p className="mt-3 font-serif text-base font-medium text-[#163324]">
-                  Add Verified Photo
-                </p>
-                <p className="mt-1 text-xs text-[#6B776E]">
-                  Placeholder for authentic events &amp; recognitions
-                </p>
-              </div>
-            )}
 
-            <figcaption className="mt-3">
-              <p className="text-xs text-[#6B776E]">{item.category}</p>
-              <h2 className="mt-0.5 font-serif text-lg font-medium text-[#163324]">{item.title}</h2>
-              <p className="mt-1 text-sm leading-relaxed text-[#526056]">{item.caption}</p>
-            </figcaption>
-          </figure>
-        ))}
-      </div>
+              <figcaption className="mt-3">
+                <p className="text-xs text-[#6B776E]">{item.category}</p>
+                <h2 className="mt-0.5 font-serif text-lg font-medium text-[#163324]">{item.title}</h2>
+                <p className="mt-1 text-sm leading-relaxed text-[#526056]">{item.caption}</p>
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
 
       <Modal
         open={Boolean(selectedItem)}
@@ -151,11 +163,11 @@ export function GalleryPage() {
           ) : undefined
         }
       >
-        {selectedItem?.image && (
+        {selectedItem?.safeSrc && (
           <div className="space-y-4">
             <div className="overflow-hidden rounded-sm border border-[#E3DDD0] bg-[#EAE4D7]">
               <SafeImage
-                src={selectedItem.image}
+                src={selectedItem.safeSrc}
                 alt={selectedItem.title}
                 fallbackTitle={selectedItem.title}
                 className="max-h-[62vh] w-full object-cover"

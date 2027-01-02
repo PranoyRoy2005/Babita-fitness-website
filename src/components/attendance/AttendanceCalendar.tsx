@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { AttendanceRecord, Batch } from '../../types';
 import { getMonthCalendarGrid, shiftMonthYear } from '../../lib/attendance';
 import { formatDate, todayISO } from '../../lib/format';
+import { AttendanceIcon, AttendanceLegend } from './PerDayAttendance';
 
 interface AttendanceCalendarProps {
   monthYear: string;
@@ -11,6 +12,8 @@ interface AttendanceCalendarProps {
   batches: Batch[];
   title?: string;
   subtitle?: string;
+  selectedDate?: string | null;
+  onSelectDate?: (date: string | null) => void;
 }
 
 const WEEKDAY_HEADERS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -22,8 +25,12 @@ export function AttendanceCalendar({
   batches,
   title = 'Monthly Attendance Calendar',
   subtitle,
+  selectedDate: controlledSelected,
+  onSelectDate,
 }: AttendanceCalendarProps) {
-  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [internalSelected, setInternalSelected] = useState<string | null>(null);
+  const selectedDate = controlledSelected !== undefined ? controlledSelected : internalSelected;
+  const setSelectedDate = onSelectDate ?? setInternalSelected;
   const grid = useMemo(() => getMonthCalendarGrid(monthYear), [monthYear]);
   const today = todayISO();
 
@@ -44,7 +51,7 @@ export function AttendanceCalendar({
     const ring = isSelected
       ? 'ring-2 ring-[#1B3B2B] ring-offset-1'
       : isToday
-      ? 'border-[#1B3B2B]'
+      ? 'border-[#1B3B2B] border-[1.5px]'
       : '';
 
     if (dayRecords.length === 0) {
@@ -52,12 +59,12 @@ export function AttendanceCalendar({
     }
     const primary = dayRecords[0].status;
     if (primary === 'Present') {
-      return `border-[#B6D1BF] bg-[#E5F1E9] text-[#1A4B2F] hover:bg-[#DAEBDF] ${ring}`;
+      return `border-[#9EC4AA] bg-[#E2F0E6] text-[#17482C] hover:bg-[#D5E9DB] ${ring}`;
     }
     if (primary === 'Absent') {
-      return `border-[#E2BCB8] bg-[#F7E5E3] text-[#8A2B25] hover:bg-[#F2D9D6] ${ring}`;
+      return `border-[#DDAFA9] bg-[#F8E2DF] text-[#8A2922] hover:bg-[#F2D3CF] ${ring}`;
     }
-    return `border-[#CFCFC9] bg-[#ECEBE6] text-[#4C544F] hover:bg-[#E2E1DC] ${ring}`;
+    return `border-[#C9C9C2] bg-[#EAE9E4] text-[#4C544F] hover:bg-[#DFDED8] ${ring}`;
   };
 
   return (
@@ -98,21 +105,8 @@ export function AttendanceCalendar({
         </div>
       </div>
 
-      {/* Color Legend */}
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#4F5D53]">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-3 w-3 rounded-[2px] border border-[#B6D1BF] bg-[#E5F1E9]" />
-          Present
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-3 w-3 rounded-[2px] border border-[#E2BCB8] bg-[#F7E5E3]" />
-          Absent
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-3 w-3 rounded-[2px] border border-[#CFCFC9] bg-[#ECEBE6]" />
-          Trainer Off (excluded from %)
-        </span>
-      </div>
+      {/* Color & Icon Legend */}
+      <AttendanceLegend />
 
       {/* Calendar Grid */}
       <div className="overflow-x-auto">
@@ -130,7 +124,7 @@ export function AttendanceCalendar({
 
           <div className="grid grid-cols-7 gap-1.5">
             {Array.from({ length: grid.leadingBlanks }).map((_, i) => (
-              <div key={`blank-${i}`} className="min-h-[68px] rounded-sm bg-[#FAF8F3]/60" />
+              <div key={`blank-${i}`} className="min-h-[72px] rounded-sm bg-[#FAF8F3]/60" />
             ))}
             {grid.days.map((day) => {
               const dayRecords = recordsByDate.get(day.date) ?? [];
@@ -142,7 +136,7 @@ export function AttendanceCalendar({
                   key={day.date}
                   type="button"
                   onClick={() => setSelectedDate(isSelected ? null : day.date)}
-                  className={`min-h-[68px] rounded-sm border p-2 text-left flex flex-col justify-between transition-colors cursor-pointer ${getCellStyle(
+                  className={`min-h-[72px] rounded-sm border p-2 text-left flex flex-col justify-between transition-colors cursor-pointer ${getCellStyle(
                     dayRecords,
                     isToday,
                     isSelected
@@ -150,15 +144,17 @@ export function AttendanceCalendar({
                 >
                   <div className="flex items-center justify-between gap-1">
                     <span className="font-mono text-xs font-medium tabular-nums">{day.dayNum}</span>
-                    {isToday && (
+                    {primary ? (
+                      <AttendanceIcon status={primary} className="h-3.5 w-3.5 shrink-0" />
+                    ) : isToday ? (
                       <span className="text-[9px] font-medium uppercase tracking-wide opacity-80">
                         Today
                       </span>
-                    )}
+                    ) : null}
                   </div>
                   {primary ? (
                     <div className="space-y-0.5">
-                      <p className="text-[11px] font-medium leading-tight">{primary}</p>
+                      <p className="text-[11px] font-semibold leading-tight">{primary}</p>
                       {dayRecords[0].note && (
                         <p className="truncate text-[10px] opacity-80">{dayRecords[0].note}</p>
                       )}
@@ -195,16 +191,21 @@ export function AttendanceCalendar({
               {activeRecords.map((rec) => {
                 const batch = batches.find((b) => b.id === rec.batchId);
                 return (
-                  <li key={rec.id} className="text-sm text-[#1C261F]">
-                    <span className="font-medium">{rec.status}</span>
-                    {' · '}
-                    <span className="text-[#4F5D53]">{batch?.name ?? 'Yoga Class'}</span>
-                    {rec.sessionLabel ? (
-                      <span className="text-xs text-[#6B776E]"> ({rec.sessionLabel})</span>
-                    ) : null}
-                    {rec.note && (
-                      <p className="mt-0.5 text-xs text-[#5D6B61]">Reason / Note: {rec.note}</p>
-                    )}
+                  <li key={rec.id} className="flex items-start gap-2 text-sm text-[#1C261F]">
+                    <span className="mt-0.5">
+                      <AttendanceIcon status={rec.status} className="h-3.5 w-3.5" />
+                    </span>
+                    <div>
+                      <span className="font-medium">{rec.status}</span>
+                      {' · '}
+                      <span className="text-[#4F5D53]">{batch?.name ?? 'Yoga Class'}</span>
+                      {rec.sessionLabel ? (
+                        <span className="text-xs text-[#6B776E]"> ({rec.sessionLabel})</span>
+                      ) : null}
+                      {rec.note && (
+                        <p className="mt-0.5 text-xs text-[#5D6B61]">Reason / Note: {rec.note}</p>
+                      )}
+                    </div>
                   </li>
                 );
               })}

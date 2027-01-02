@@ -24,7 +24,15 @@ const STATUS_FILTERS: ReadonlyArray<'All' | InquiryStatus> = [
 ];
 
 export function AdminInquiries() {
-  const { inquiries, batches, isLiveAuth, updateInquiry, deleteInquiry, createStudent } = useData();
+  const {
+    inquiries,
+    batches,
+    isLiveAuth,
+    refreshData,
+    updateInquiry,
+    deleteInquiry,
+    createStudent,
+  } = useData();
   const { notify } = useToast();
 
   const [filter, setFilter] = useState<'All' | InquiryStatus>('All');
@@ -114,6 +122,9 @@ export function AdminInquiries() {
       convertTarget.preferred_class_type === 'Personal Yoga' ? 'Personal' : 'Group';
 
     if (isLiveAuth) {
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        batchId ?? ''
+      );
       const apiRes = await studentsService.createViaAdminApi({
         email: studentEmail.trim(),
         password: tempPassword,
@@ -124,14 +135,27 @@ export function AdminInquiries() {
         emergency_contact_phone: convertTarget.emergency_contact_phone,
         class_type: classType === 'Personal' ? 'personal' : 'group',
         fee_due_day: dueDayNum,
-        batch_id: batchId || undefined,
+        batch_id: isUuid ? batchId : undefined,
         monthly_fee_amount: fee > 0 ? fee : undefined,
       });
       if (apiRes.error) {
         notify('Could not create account', apiRes.error, 'error');
         return;
       }
-      await inquiriesService.updateStatus(convertTarget.id, { student_account_created: true });
+      const inqPatchRes = await inquiriesService.updateStatus(convertTarget.id, {
+        student_account_created: true,
+      });
+      if (inqPatchRes.error) {
+        notify('Account created, inquiry flag warning', inqPatchRes.error, 'error');
+      }
+      await refreshData();
+      notify(
+        'Student account created',
+        `${convertTarget.full_name} can now sign in to the Student Portal.`
+      );
+      setConvertTarget(null);
+      setTempPassword('');
+      return;
     }
 
     const result = createStudent({
@@ -220,7 +244,7 @@ export function AdminInquiries() {
             <option value="name">Name (A–Z)</option>
           </select>
 
-          <div className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1 w-fit">
+          <div className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1 w-fit max-w-full">
             {STATUS_FILTERS.map((status) => (
               <button
                 key={status}
@@ -244,7 +268,11 @@ export function AdminInquiries() {
 
       {visible.length === 0 ? (
         <EmptyState
-          title="No applications match this filter"
+          title={
+            inquiries.length === 0
+              ? 'No new applications received.'
+              : 'No applications match this filter'
+          }
           description="Applications submitted from the public Apply for Classes form will appear here."
         />
       ) : (
@@ -458,7 +486,7 @@ export function AdminInquiries() {
               </div>
             </dl>
 
-            <div className="border-t border-[#EAE4D7] pt-4">
+            <div className="border-t border-[#EAE4D7] pt-4 space-y-2">
               <Textarea
                 label="Admin review notes"
                 rows={3}
@@ -468,6 +496,30 @@ export function AdminInquiries() {
                 }
                 placeholder="Add consultation notes, schedule match, or follow-up details..."
               />
+              {isLiveAuth && (
+                <div className="flex justify-end">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const target = activeInquiry;
+                      void (async () => {
+                        const res = await inquiriesService.updateStatus(target.id, {
+                          admin_notes: target.admin_notes ?? '',
+                        });
+                        if (res.error) {
+                          notify('Could not save notes', res.error, 'error');
+                          return;
+                        }
+                        await refreshData();
+                        notify('Notes saved', `Review notes updated for ${target.full_name}.`);
+                      })();
+                    }}
+                  >
+                    Save Notes
+                  </Button>
+                </div>
+              )}
             </div>
 
             {activeInquiry.student_account_created && (
@@ -504,7 +556,7 @@ export function AdminInquiries() {
             label="Student login email"
             type="email"
             required
-            placeholder="student@example.com"
+            placeholder="Enter student email address"
             helper={
               convertTarget && !convertTarget.email
                 ? 'Applicant did not provide an email — please enter one to enable portal sign-in.'
@@ -557,11 +609,22 @@ export function AdminInquiries() {
         detail="Consider setting the status to Rejected if you prefer to retain admission history."
         confirmLabel="Delete Application"
         onConfirm={() => {
-          if (deleteTarget) {
-            deleteInquiry(deleteTarget.id);
+          if (!deleteTarget) return;
+          const target = deleteTarget;
+          void (async () => {
+            if (isLiveAuth) {
+              const res = await inquiriesService.delete(target.id);
+              if (res.error) {
+                notify('Could not delete application', res.error, 'error');
+                return;
+              }
+              await refreshData();
+            } else {
+              deleteInquiry(target.id);
+            }
             setActiveInquiryId(null);
-            notify('Application deleted', `${deleteTarget.full_name} removed.`);
-          }
+            notify('Application deleted', `${target.full_name} removed.`);
+          })();
         }}
       />
     </div>

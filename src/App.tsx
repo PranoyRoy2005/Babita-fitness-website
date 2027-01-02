@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import {
   CalendarCheck,
@@ -14,35 +14,82 @@ import {
 import { DataProvider, useData } from './store/DataContext';
 import { ToastProvider } from './components/ui/Toast';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
+import { LoadingState } from './components/ui/States';
 import { PublicLayout } from './components/layout/PublicLayout';
 import { DashboardLayout, type SidebarItem } from './components/layout/DashboardLayout';
 
-// Public pages
+// Eagerly load the homepage for fast initial landing paint
 import { HomePage } from './pages/public/HomePage';
-import { AboutPage } from './pages/public/AboutPage';
-import { ProgramsPage } from './pages/public/ProgramsPage';
-import { GalleryPage } from './pages/public/GalleryPage';
-import { ApplyPage } from './pages/public/ApplyPage';
-import { ContactPage } from './pages/public/ContactPage';
-import { LoginPage } from './pages/public/LoginPage';
 
-// Admin pages
-import { AdminOverview } from './pages/admin/AdminOverview';
-import { AdminStudents } from './pages/admin/AdminStudents';
-import { AdminBatches } from './pages/admin/AdminBatches';
-import { AdminAttendance } from './pages/admin/AdminAttendance';
-import { AdminFees } from './pages/admin/AdminFees';
-import { AdminWeight } from './pages/admin/AdminWeight';
-import { AdminInquiries } from './pages/admin/AdminInquiries';
-import { AdminSettings } from './pages/admin/AdminSettings';
+// Lazy-load secondary public pages
+const AboutPage = lazy(() =>
+  import('./pages/public/AboutPage').then((m) => ({ default: m.AboutPage }))
+);
+const ProgramsPage = lazy(() =>
+  import('./pages/public/ProgramsPage').then((m) => ({ default: m.ProgramsPage }))
+);
+const GalleryPage = lazy(() =>
+  import('./pages/public/GalleryPage').then((m) => ({ default: m.GalleryPage }))
+);
+const ApplyPage = lazy(() =>
+  import('./pages/public/ApplyPage').then((m) => ({ default: m.ApplyPage }))
+);
+const ContactPage = lazy(() =>
+  import('./pages/public/ContactPage').then((m) => ({ default: m.ContactPage }))
+);
+const LoginPage = lazy(() =>
+  import('./pages/public/LoginPage').then((m) => ({ default: m.LoginPage }))
+);
 
-// Student pages
-import { StudentDashboard } from './pages/student/StudentDashboard';
-import { StudentProfile } from './pages/student/StudentProfile';
-import { StudentSchedule } from './pages/student/StudentSchedule';
-import { StudentAttendance } from './pages/student/StudentAttendance';
-import { StudentFees } from './pages/student/StudentFees';
-import { StudentWeight } from './pages/student/StudentWeight';
+// Lazy-load Admin dashboard chunks (keeps Recharts and admin logic off the public bundle)
+const AdminOverview = lazy(() =>
+  import('./pages/admin/AdminOverview').then((m) => ({ default: m.AdminOverview }))
+);
+const AdminStudents = lazy(() =>
+  import('./pages/admin/AdminStudents').then((m) => ({ default: m.AdminStudents }))
+);
+const AdminBatches = lazy(() =>
+  import('./pages/admin/AdminBatches').then((m) => ({ default: m.AdminBatches }))
+);
+const AdminAttendance = lazy(() =>
+  import('./pages/admin/AdminAttendance').then((m) => ({ default: m.AdminAttendance }))
+);
+const AdminFees = lazy(() =>
+  import('./pages/admin/AdminFees').then((m) => ({ default: m.AdminFees }))
+);
+const AdminWeight = lazy(() =>
+  import('./pages/admin/AdminWeight').then((m) => ({ default: m.AdminWeight }))
+);
+const AdminInquiries = lazy(() =>
+  import('./pages/admin/AdminInquiries').then((m) => ({ default: m.AdminInquiries }))
+);
+const AdminSettings = lazy(() =>
+  import('./pages/admin/AdminSettings').then((m) => ({ default: m.AdminSettings }))
+);
+
+// Lazy-load Student portal chunks
+const StudentDashboard = lazy(() =>
+  import('./pages/student/StudentDashboard').then((m) => ({ default: m.StudentDashboard }))
+);
+const StudentProfile = lazy(() =>
+  import('./pages/student/StudentProfile').then((m) => ({ default: m.StudentProfile }))
+);
+const StudentSchedule = lazy(() =>
+  import('./pages/student/StudentSchedule').then((m) => ({ default: m.StudentSchedule }))
+);
+const StudentAttendance = lazy(() =>
+  import('./pages/student/StudentAttendance').then((m) => ({ default: m.StudentAttendance }))
+);
+const StudentFees = lazy(() =>
+  import('./pages/student/StudentFees').then((m) => ({ default: m.StudentFees }))
+);
+const StudentWeight = lazy(() =>
+  import('./pages/student/StudentWeight').then((m) => ({ default: m.StudentWeight }))
+);
+
+function RouteFallback() {
+  return <LoadingState label="Loading page..." />;
+}
 
 function RequireRole({ role, children }: { role: 'admin' | 'student'; children: React.ReactNode }) {
   const { user, authLoading } = useData();
@@ -133,7 +180,7 @@ function RouteMetaSync() {
 
   useEffect(() => {
     document.title = ROUTE_TITLES[pathname] ?? 'Babita Fitness — Yoga Coaching & Wellness';
-    window.scrollTo({ top: 0, behavior: 'auto' });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [pathname]);
 
   return null;
@@ -146,45 +193,47 @@ export default function App() {
         <DataProvider>
           <BrowserRouter>
             <RouteMetaSync />
-            <Routes>
-              {/* Public Website */}
-              <Route element={<PublicLayout />}>
-                <Route path="/" element={<HomePage />} />
-                <Route path="/about" element={<AboutPage />} />
-                <Route path="/programs" element={<ProgramsPage />} />
-                <Route path="/gallery" element={<GalleryPage />} />
-                <Route path="/apply" element={<ApplyPage />} />
-                <Route path="/contact" element={<ContactPage />} />
-              </Route>
+            <Suspense fallback={<RouteFallback />}>
+              <Routes>
+                {/* Public Website */}
+                <Route element={<PublicLayout />}>
+                  <Route path="/" element={<HomePage />} />
+                  <Route path="/about" element={<AboutPage />} />
+                  <Route path="/programs" element={<ProgramsPage />} />
+                  <Route path="/gallery" element={<GalleryPage />} />
+                  <Route path="/apply" element={<ApplyPage />} />
+                  <Route path="/contact" element={<ContactPage />} />
+                </Route>
 
-              {/* Sign In */}
-              <Route path="/login" element={<LoginPage />} />
+                {/* Sign In */}
+                <Route path="/login" element={<LoginPage />} />
 
-              {/* Admin Dashboard */}
-              <Route path="/admin" element={<AdminShell />}>
-                <Route index element={<AdminOverview />} />
-                <Route path="students" element={<AdminStudents />} />
-                <Route path="batches" element={<AdminBatches />} />
-                <Route path="attendance" element={<AdminAttendance />} />
-                <Route path="fees" element={<AdminFees />} />
-                <Route path="weight" element={<AdminWeight />} />
-                <Route path="inquiries" element={<AdminInquiries />} />
-                <Route path="settings" element={<AdminSettings />} />
-              </Route>
+                {/* Admin Dashboard */}
+                <Route path="/admin" element={<AdminShell />}>
+                  <Route index element={<AdminOverview />} />
+                  <Route path="students" element={<AdminStudents />} />
+                  <Route path="batches" element={<AdminBatches />} />
+                  <Route path="attendance" element={<AdminAttendance />} />
+                  <Route path="fees" element={<AdminFees />} />
+                  <Route path="weight" element={<AdminWeight />} />
+                  <Route path="inquiries" element={<AdminInquiries />} />
+                  <Route path="settings" element={<AdminSettings />} />
+                </Route>
 
-              {/* Student Portal */}
-              <Route path="/student" element={<StudentShell />}>
-                <Route index element={<StudentDashboard />} />
-                <Route path="profile" element={<StudentProfile />} />
-                <Route path="schedule" element={<StudentSchedule />} />
-                <Route path="attendance" element={<StudentAttendance />} />
-                <Route path="fees" element={<StudentFees />} />
-                <Route path="weight" element={<StudentWeight />} />
-              </Route>
+                {/* Student Portal */}
+                <Route path="/student" element={<StudentShell />}>
+                  <Route index element={<StudentDashboard />} />
+                  <Route path="profile" element={<StudentProfile />} />
+                  <Route path="schedule" element={<StudentSchedule />} />
+                  <Route path="attendance" element={<StudentAttendance />} />
+                  <Route path="fees" element={<StudentFees />} />
+                  <Route path="weight" element={<StudentWeight />} />
+                </Route>
 
-              {/* Fallback */}
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
+                {/* Fallback */}
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
           </BrowserRouter>
         </DataProvider>
       </ToastProvider>

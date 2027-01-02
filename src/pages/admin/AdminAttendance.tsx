@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CalendarDays, CheckCheck, Coffee, Save, Users } from 'lucide-react';
+import { CalendarDays, CheckCheck, Coffee, LayoutGrid, Save, Users } from 'lucide-react';
 import { useData } from '../../store/DataContext';
-import type { AttendanceStatus } from '../../types';
+import type { AttendanceStatus, Student } from '../../types';
 import {
   TRAINER_OFF_REASONS,
   computeAttendanceSummary,
@@ -12,6 +12,7 @@ import {
 import { attendanceService } from '../../lib/supabase/services';
 import { formatDate, todayISO } from '../../lib/format';
 import { AttendanceCalendar } from '../../components/attendance/AttendanceCalendar';
+import { AttendanceIcon, StudioDailyMatrix } from '../../components/attendance/PerDayAttendance';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
@@ -37,6 +38,7 @@ export function AdminAttendance() {
     students,
     attendance,
     isLiveAuth,
+    refreshData,
     saveBatchAttendance,
     markTrainerDayOff,
   } = useData();
@@ -69,10 +71,27 @@ export function AdminAttendance() {
 
   const [reportMonth, setReportMonth] = useState<string>(initialMonth);
   const [selectedStudentId, setSelectedStudentId] = useState<string>(students[0]?.id ?? '');
+  const [reportViewMode, setReportViewMode] = useState<'matrix' | 'calendar'>('matrix');
+  const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!selectedBatchId && batches.length > 0) {
+      setSelectedBatchId(batches[0].id);
+    } else if (selectedBatchId && !batches.some((b) => b.id === selectedBatchId)) {
+      setSelectedBatchId(batches[0]?.id ?? '');
+    }
+    if (!offBatchId && batches.length > 0) {
+      setOffBatchId(batches[0].id);
+    } else if (offBatchId && !batches.some((b) => b.id === offBatchId)) {
+      setOffBatchId(batches[0]?.id ?? '');
+    }
+  }, [batches, selectedBatchId, offBatchId]);
 
   useEffect(() => {
     if (!selectedStudentId && students.length > 0) {
       setSelectedStudentId(students[0].id);
+    } else if (selectedStudentId && !students.some((s) => s.id === selectedStudentId)) {
+      setSelectedStudentId(students[0]?.id ?? '');
     }
   }, [students, selectedStudentId]);
 
@@ -155,13 +174,13 @@ export function AdminAttendance() {
           notify('Save failed', res.error, 'error');
           return;
         }
+        await refreshData();
+      } else {
+        const resolvedSession = selectedBatch
+          ? `${sessionLabel} (${selectedBatch.startTime}–${selectedBatch.endTime})`
+          : sessionLabel;
+        saveBatchAttendance(selectedBatchId, date, entries, resolvedSession);
       }
-
-      const resolvedSession = selectedBatch
-        ? `${sessionLabel} (${selectedBatch.startTime}–${selectedBatch.endTime})`
-        : sessionLabel;
-
-      saveBatchAttendance(selectedBatchId, date, entries, resolvedSession);
       notify(
         hasExistingRegister ? 'Attendance updated' : 'Attendance saved',
         `${selectedBatch?.name ?? 'Batch'} saved for ${formatDate(date)} (${draftSummary.present} present, ${draftSummary.absent} absent, ${draftSummary.trainerOff} trainer off).`
@@ -210,6 +229,13 @@ export function AdminAttendance() {
         notify('Could not record holiday', res.error, 'error');
         return;
       }
+      await refreshData();
+      setOffCustomNote('');
+      notify(
+        'Trainer Day Off recorded',
+        `${offPreview.students.length} student(s) across ${offPreview.batchesCount} batch(es) marked Trainer Off for ${formatDate(offDate)}. No absences were added.`
+      );
+      return;
     }
 
     const result = markTrainerDayOff({
@@ -300,6 +326,49 @@ export function AdminAttendance() {
     [attendance, selectedBatchId]
   );
 
+  const handleCycleMatrixCell = async (
+    student: Student,
+    cellDate: string,
+    nextStatus: AttendanceStatus
+  ) => {
+    if (!student.batchId) return;
+    const key = `${student.id}::${cellDate}`;
+    setSavingCellKey(key);
+    try {
+      const existing = attendance.find(
+        (a) => a.studentId === student.id && a.batchId === student.batchId && a.date === cellDate
+      );
+      if (isLiveAuth) {
+        const res = await attendanceService.mark({
+          student_id: student.id,
+          batch_id: student.batchId,
+          date: cellDate,
+          status: toDbAttendanceStatus(nextStatus),
+          note: existing?.note ?? null,
+        });
+        if (res.error) {
+          notify('Update failed', res.error, 'error');
+          return;
+        }
+        await refreshData();
+      } else {
+        saveBatchAttendance(student.batchId, cellDate, [
+          {
+            studentId: student.id,
+            status: nextStatus,
+            note: existing?.note ?? '',
+          },
+        ]);
+      }
+      notify(
+        'Attendance updated',
+        `${student.fullName} marked ${nextStatus} on ${formatDate(cellDate)}.`
+      );
+    } finally {
+      setSavingCellKey(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
@@ -331,7 +400,7 @@ export function AdminAttendance() {
       </div>
 
       {/* Tabs */}
-      <div className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1 w-fit">
+      <div className="inline-flex flex-wrap items-center gap-1 rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1 w-fit max-w-full">
         {(
           [
             { id: 'register', label: 'Daily Register', icon: CheckCheck },
@@ -470,10 +539,16 @@ export function AdminAttendance() {
               <div className="divide-y divide-[#EFEAE0]">
                 {batchStudents.map((student) => {
                   const current = draft[student.id] ?? { status: 'Present', note: '' };
+                  const rowTint =
+                    current.status === 'Present'
+                      ? 'bg-[#F8FBF9]'
+                      : current.status === 'Absent'
+                      ? 'bg-[#FCF7F6]'
+                      : 'bg-[#F7F7F4]';
                   return (
                     <div
                       key={student.id}
-                      className="flex flex-col gap-3 px-6 py-4 lg:flex-row lg:items-center lg:justify-between"
+                      className={`flex flex-col gap-3 px-6 py-4 transition-colors lg:flex-row lg:items-center lg:justify-between ${rowTint}`}
                     >
                       <div className="min-w-0">
                         <p className="text-sm font-medium text-[#1C261F]">{student.fullName}</p>
@@ -504,12 +579,13 @@ export function AdminAttendance() {
                                       [student.id]: { ...current, status: st },
                                     }))
                                   }
-                                  className={`rounded-sm px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                                  className={`inline-flex items-center gap-1.5 rounded-sm px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                                     isSelected
                                       ? activeStyle
                                       : 'text-[#526056] hover:text-[#163324]'
                                   }`}
                                 >
+                                  <AttendanceIcon status={st} className="h-3 w-3 shrink-0" />
                                   {st}
                                 </button>
                               );
@@ -579,7 +655,7 @@ export function AdminAttendance() {
                   {recentLogs.length === 0 && (
                     <tr>
                       <td colSpan={4} className="px-6 py-6 text-center text-xs text-[#6B776E]">
-                        No attendance logged yet for this batch.
+                        No attendance records have been recorded.
                       </td>
                     </tr>
                   )}
@@ -738,7 +814,7 @@ export function AdminAttendance() {
                   {trainerOffHistory.length === 0 && (
                     <tr>
                       <td colSpan={4} className="px-5 py-8 text-center text-xs text-[#6B776E]">
-                        No trainer-off days recorded yet.
+                        No attendance records have been recorded.
                       </td>
                     </tr>
                   )}
@@ -834,18 +910,71 @@ export function AdminAttendance() {
             </Card>
           </div>
 
-          {/* Interactive Monthly Calendar */}
-          {selectedStudent && (
-            <Card padding="lg">
-              <AttendanceCalendar
+          {/* View switcher: Per-Day Matrix vs Single Student Calendar */}
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="inline-flex rounded-sm border border-[#DFD7C6] bg-[#F3EFE6] p-1 w-fit">
+              <button
+                type="button"
+                onClick={() => setReportViewMode('matrix')}
+                className={`inline-flex items-center gap-1.5 rounded-sm px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  reportViewMode === 'matrix'
+                    ? 'bg-[#FDFCF9] text-[#163324] shadow-[0_1px_2px_rgba(20,45,32,0.08)]'
+                    : 'text-[#526056] hover:text-[#163324]'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                Per-Day Matrix (All Students)
+              </button>
+              <button
+                type="button"
+                onClick={() => setReportViewMode('calendar')}
+                className={`inline-flex items-center gap-1.5 rounded-sm px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  reportViewMode === 'calendar'
+                    ? 'bg-[#FDFCF9] text-[#163324] shadow-[0_1px_2px_rgba(20,45,32,0.08)]'
+                    : 'text-[#526056] hover:text-[#163324]'
+                }`}
+              >
+                <CalendarDays className="h-3.5 w-3.5" />
+                Single Student Calendar
+              </button>
+            </div>
+          </div>
+
+          {reportViewMode === 'matrix' ? (
+            <Card padding="md">
+              <div className="mb-4">
+                <h2 className="font-serif text-xl font-medium text-[#163324]">
+                  Studio Per-Day Attendance Grid ({reportMonth})
+                </h2>
+                <p className="mt-0.5 text-xs text-[#5D6B61]">
+                  View every student&apos;s Present (P), Absent (A), or Trainer Off (O) status day
+                  by day. Click any square to update directly.
+                </p>
+              </div>
+              <StudioDailyMatrix
                 monthYear={reportMonth}
-                onMonthChange={setReportMonth}
-                records={attendance.filter((a) => a.studentId === selectedStudent.id)}
+                students={students}
                 batches={batches}
-                title={`${selectedStudent.fullName} — Attendance Calendar`}
-                subtitle="Click any highlighted date to inspect the class and holiday reason."
+                attendance={attendance}
+                onCycleCell={(student, cellDate, nextStatus) => {
+                  void handleCycleMatrixCell(student, cellDate, nextStatus);
+                }}
+                savingCellKey={savingCellKey}
               />
             </Card>
+          ) : (
+            selectedStudent && (
+              <Card padding="lg">
+                <AttendanceCalendar
+                  monthYear={reportMonth}
+                  onMonthChange={setReportMonth}
+                  records={attendance.filter((a) => a.studentId === selectedStudent.id)}
+                  batches={batches}
+                  title={`${selectedStudent.fullName} — Attendance Calendar`}
+                  subtitle="Click any highlighted date to inspect the class and holiday reason."
+                />
+              </Card>
+            )
           )}
 
           {/* All Students Monthly Summary Table */}
